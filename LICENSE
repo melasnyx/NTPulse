@@ -1,6 +1,9 @@
+<<<<<<< HEAD
 NTPulse is licensed under the GNU Affero General Public License, version 3 only.
 SPDX-License-Identifier: AGPL-3.0-only
 
+=======
+>>>>>>> b447ef6d775aa282dd124fbf0a197fc5d390cc8e
                     GNU AFFERO GENERAL PUBLIC LICENSE
                        Version 3, 19 November 2007
 
@@ -636,8 +639,13 @@ the "copyright" line and a pointer to where the full notice is found.
     Copyright (C) <year>  <name of author>
 
     This program is free software: you can redistribute it and/or modify
+<<<<<<< HEAD
     it under the terms of the GNU Affero General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
+=======
+    it under the terms of the GNU Affero General Public License as published
+    by the Free Software Foundation, either version 3 of the License, or
+>>>>>>> b447ef6d775aa282dd124fbf0a197fc5d390cc8e
     (at your option) any later version.
 
     This program is distributed in the hope that it will be useful,
