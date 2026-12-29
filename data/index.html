@@ -1,0 +1,195 @@
+<!--
+NTPulse
+Accurate NTP Wi-Fi clock and indoor climate monitor.
+License: GNU AGPL v3.0..
+Read LICENSE for details.
+-->
+
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NTPulse settings</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #101629; color: #eef2ff; }
+    body { max-width: 36rem; margin: auto; padding: 1.5rem; }
+    h1 { margin-bottom: .25rem; }
+    p { color: #bac6e4; }
+    fieldset { border: 1px solid #536185; border-radius: .6rem; margin: 1rem 0; padding: 1rem; }
+    legend { padding: 0 .4rem; font-weight: bold; }
+    label { display: block; margin: .8rem 0 .3rem; }
+    input:not([type=checkbox]), select, button { box-sizing: border-box; width: 100%; padding: .65rem; border: 1px solid #7181a7; border-radius: .35rem; background: #1b2540; color: inherit; font: inherit; }
+    input[readonly] { opacity: .55; cursor: not-allowed; }
+    input[type=checkbox] { margin-right: .5rem; }
+    button { background: #365fd1; border: 0; cursor: pointer; font-weight: bold; }
+    button.danger { background: #a83c46; margin-top: .5rem; }
+    button:disabled { opacity: .6; cursor: wait; }
+    small { color: #bac6e4; }
+    #passwordHint, #rebootHint { display: block; }
+    #message { white-space: pre-wrap; }
+    .error { color: #ffaaaa; }
+  </style>
+</head>
+<body>
+  <h1>NTPulse</h1>
+  <p>Accurate NTP Wi-Fi clock and indoor climate monitor</p>
+  <form id="config">
+    <fieldset>
+      <legend>Time</legend>
+      <label for="timeZone">Time zone</label>
+      <select id="timeZone" name="timeZone" required></select>
+      <label for="ntpServer1">Primary NTP server</label>
+      <select id="ntpServer1" name="ntpServer1" required></select>
+      <label for="ntpServer2">Secondary NTP server</label>
+      <select id="ntpServer2" name="ntpServer2" required></select>
+      <small>Select an NTP server hostname. (Timezone changes apply immediately)</small>
+    </fieldset>
+    <fieldset>
+      <legend>Display</legend>
+      <label for="brightness">Brightness (-1 turns the display off, 15 maximum): <output id="brightnessValue"></output></label>
+      <input id="brightness" name="brightness" type="range" min="-1" max="15">
+      <label><input id="flipDisplay" type="checkbox"> Flip display 180 degrees</label>
+      <label><input id="twelveHourToggle" type="checkbox"> 12-hour clock</label>
+      <label><input id="colonBlinkEnabled" type="checkbox"> Blink colon</label>
+      <small>The clock alternates with SHT31 temperature in Celsius and relative humidity when the sensor is available. (Changes apply immediately)</small>
+    </fieldset>
+    <fieldset>
+      <legend>Sensor Display</legend>
+      <label><input id="showTemperature" type="checkbox"> Show temperature (°C)</label>
+      <label><input id="showHumidity" type="checkbox"> Show humidity (%)</label>
+      <small>Choose which sensor readings to display on the clock cycle. (Changes apply immediately)</small>
+    </fieldset>
+    <fieldset>
+      <legend>Wi-Fi settings</legend>
+      <label for="ssid">Network name (SSID)</label>
+      <input id="ssid" name="ssid" maxlength="32" required autocomplete="off">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" maxlength="63" autocomplete="new-password">
+      <small id="passwordHint">Leave blank for an open network.</small>
+      <small id="rebootHint">To change SSID or password reset Wi-Fi credentials.</small>
+      <label><input id="clearPassword" type="checkbox"> Use an open network (clear saved password)</label>
+      <button id="save" type="submit" disabled>Save and restart</button>
+      <button id="resetWifi" class="danger" type="button" disabled>Reset Wi-Fi credentials</button>
+    </fieldset>
+  </form>
+  <p id="message" role="status" aria-live="polite"></p>
+  <script>
+    const form = document.getElementById("config");
+    const message = document.getElementById("message");
+    const save = document.getElementById("save");
+    const resetWifi = document.getElementById("resetWifi");
+    const field = id => document.getElementById(id);
+    const checkboxes = ["flipDisplay", "twelveHourToggle", "colonBlinkEnabled", "showTemperature", "showHumidity",  "clearPassword"];
+    let wifiConnected = false;
+
+    function showMessage(text, error = false) {
+      message.textContent = text;
+      message.classList.toggle("error", error);
+    }
+
+    field("brightness").addEventListener("input", () => {
+      field("brightnessValue").textContent = field("brightness").value;
+    });
+
+    const immediateFields = ["timeZone", "brightness", "flipDisplay", "twelveHourToggle", "colonBlinkEnabled", "showTemperature", "showHumidity"];
+    
+    for (const fieldName of immediateFields) {
+      const elem = field(fieldName);
+      if (elem) {
+        elem.addEventListener("change", async () => {
+          const data = new URLSearchParams();
+          if (elem.type === "checkbox") {
+            data.set(fieldName, elem.checked);
+          } else {
+            data.set(fieldName, elem.value);
+          }
+          try {
+            const response = await fetch("/api/apply", { method: "POST", body: data });
+            if (!response.ok) {
+              showMessage(`Could not apply setting: ${await response.text()}`, true);
+            }
+          } catch (error) {
+            showMessage(`Could not apply setting: ${error.message}`, true);
+          }
+        });
+      }
+    }
+
+    async function load() {
+      try {
+        const response = await fetch("/api/config", { cache: "no-store" });
+        if (!response.ok) throw new Error(await response.text());
+        const config = await response.json();
+        wifiConnected = config.wifiConnected;
+        for (const zone of config.timeZones) {
+          field("timeZone").add(new Option(zone, zone));
+        }
+        for (const server of config.ntpServers) {
+          field("ntpServer1").add(new Option(server, server));
+          field("ntpServer2").add(new Option(server, server));
+        }
+        for (const name of ["ntpServer1", "ntpServer2"]) {
+          const select = field(name);
+          if (!Array.from(select.options).some(option => option.value === config[name])) {
+            select.add(new Option(config[name], config[name]));
+          }
+        }
+        for (const name of ["ssid", "timeZone", "ntpServer1", "ntpServer2", "brightness"]) {
+          field(name).value = config[name];
+        }
+        for (const name of checkboxes.slice(0, 5)) field(name).checked = config[name];
+        field("brightnessValue").textContent = config.brightness;
+        if (config.hasPassword) field("passwordHint").textContent = "Leave blank to keep the saved password.";
+        if (wifiConnected) {
+          field("ssid").readOnly = true;
+          field("password").readOnly = true;
+          field("password").value = config.hasPassword ? "********" : "";
+          field("clearPassword").disabled = true;
+          field("passwordHint").textContent = "Wi-Fi credentials are locked while connected.";
+        }
+        save.disabled = false;
+        resetWifi.disabled = false;
+      } catch (error) {
+        showMessage(`Could not load settings: ${error.message}`, true);
+      }
+    }
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const data = new URLSearchParams(new FormData(form));
+      if (wifiConnected) data.set("password", "");
+      for (const name of checkboxes) data.set(name, String(field(name).checked));
+      save.disabled = true;
+      showMessage("Saving settings...");
+      try {
+        const response = await fetch("/save", { method: "POST", body: data });
+        const text = await response.text();
+        if (!response.ok) throw new Error(text);
+        showMessage(`${text} Reconnect to the configured Wi-Fi network.`);
+      } catch (error) {
+        showMessage(`Could not save settings: ${error.message}`, true);
+        save.disabled = false;
+      }
+    });
+
+    resetWifi.addEventListener("click", async () => {
+      if (!window.confirm("Delete the saved Wi-Fi credentials and reboot into AP setup mode?")) return;
+      save.disabled = true;
+      resetWifi.disabled = true;
+      showMessage("Clearing Wi-Fi credentials...");
+      try {
+        const response = await fetch("/reset-wifi", { method: "POST" });
+        const text = await response.text();
+        if (!response.ok) throw new Error(text);
+        showMessage(text);
+      } catch (error) {
+        showMessage(`Could not reset Wi-Fi credentials: ${error.message}`, true);
+        save.disabled = false;
+        resetWifi.disabled = false;
+      }
+    });
+    load();
+  </script>
+</body>
+</html>
