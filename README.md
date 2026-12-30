@@ -70,3 +70,18 @@ populated from `ntpservers.h`, based on `Top_Public_Time_Servers.md`; currently
 configured server values are kept selected, including values not in that list.
 An old secondary server setting containing a service URL is replaced by the
 default NTP server.
+
+## Troubleshooting
+
+### Flashing signal icon
+
+![Flashing signal icon](assets/signal-strenght.png)
+
+The clock is too far from the Wi-Fi access point. Move it closer to improve
+the signal.
+
+### Flashing no-internet icon
+
+![Flashing no-internet icon](assets/no-internet.png)
+
+The clock has no internet connectivity, and its time may not be synchronized.
