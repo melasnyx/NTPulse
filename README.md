@@ -81,6 +81,8 @@ The clock is too far from the Wi-Fi access point. Move it closer to improve
 the signal.
 
 
+
+
 ![Flashing no-internet icon](assets/no-internet.png)
 
 The clock has no internet connectivity, and its time may not be synchronized.
