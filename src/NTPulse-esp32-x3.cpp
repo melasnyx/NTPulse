@@ -18,6 +18,7 @@ Check LICENSE for details.
 #include <Preferences.h>
 #include <Wire.h>
 #include <time.h>
+#include <new>
 #include <ping/ping_sock.h>
 #include "tzones.h"
 #include "ntpservers.h"
@@ -39,14 +40,11 @@ constexpr char AP_PASSWORD[] = "12345678";
 constexpr unsigned long WIFI_TIMEOUT = 30000;
 constexpr unsigned long WIFI_RETRY = 30000;
 constexpr unsigned long SENSOR_INTERVAL = 5000;
-constexpr unsigned long CLOCK_DURATION = 20000;
-constexpr unsigned long READING_DURATION = 2500;
+constexpr unsigned long NOTIFICATION_INTERVAL = 10000;
 constexpr int WEAK_RSSI_DBM = -70;
-constexpr unsigned long WIFI_WARNING_INTERVAL = 60000;
 constexpr unsigned long WIFI_FRAME_DURATION = 300;
 constexpr char PING_TARGET[] = "1.1.1.1";
 constexpr unsigned long PING_INTERVAL = 10000;
-constexpr unsigned long OFFLINE_WARNING_INTERVAL = 300000;
 constexpr unsigned long OFFLINE_FRAME_DURATION = 500;
 
 struct Settings {
@@ -542,74 +540,55 @@ void setupWebServer() {
 }
 
 void updateDisplay() {
-  enum class DisplayPhase {
-    ClockHold, ClockExit, Temperature, Humidity, ClockReturn, WifiEnter, WifiBlink, WifiExit
+  enum class NotificationKind { Text, Wifi, Offline };
+  struct Notification {
+    NotificationKind kind;
+    char text[48];
+    Notification *next;
   };
-  // \xC1-\xC3 are the low, medium and high Wi-Fi icons; \xC0 is blank.
   static const char *const WIFI_SIGNAL[] = {
     "\xC1", "\xC2", "\xC3", "\xC1",
     "\xC0", "\xC1", "\xC0", "\xC1", "\xC0", "\xC1", "\xC0", "\xC1", "\xC0", "\xC1"
   };
-  constexpr size_t WIFI_FRAME_COUNT = sizeof(WIFI_SIGNAL) / sizeof(WIFI_SIGNAL[0]);
-  // \xC7 is the "no internet" icon. Ten frames make 5 seconds of flashing.
   static const char *const OFFLINE_SIGNAL[] = {
     "\xC7", "\xC0", "\xC7", "\xC0", "\xC7", "\xC0", "\xC7", "\xC0", "\xC7", "\xC0"
   };
-  constexpr size_t OFFLINE_FRAME_COUNT = sizeof(OFFLINE_SIGNAL) / sizeof(OFFLINE_SIGNAL[0]);
-  static const char *const *warningFrames = WIFI_SIGNAL;
-  static size_t warningFrameCount = WIFI_FRAME_COUNT;
-  static unsigned long warningFrameDuration = WIFI_FRAME_DURATION;
-  static bool offlinePending = false;
-  static bool hasShownOffline = false;
-  static unsigned long lastOfflineShown = 0;
-  static DisplayPhase phase = DisplayPhase::ClockHold;
-  static unsigned long phaseStarted = 0;
+  static Notification *head = nullptr;
+  static Notification *tail = nullptr;
+  static Notification *eventHead = nullptr;
+  static Notification *eventTail = nullptr;
+  static Notification *active = nullptr;
+  static unsigned long lastRound = millis();
   static unsigned long lastClockUpdate = 0;
-  static char currentText[16] = "";
-  static bool hasDisplayText = false;
-  static bool animationRunning = false;
-  static const char *scrollingText = nullptr;
-  static uint8_t apModeScrolls = 0;
-  static bool warningPending = false;
-  static bool hasCheckedSignal = false;
-  static unsigned long lastSignalCheck = 0;
+  static unsigned long frameStarted = 0;
+  static size_t warningFrame = 0;
+  static bool secondRound = false;
+  static uint8_t apModeQueued = 0;
+  static char clockText[16] = "";
+  static bool clockVisible = false;
 
-  // Only until the first connection, so the clock stays visible if Wi-Fi drops later.
-  const char *message = nullptr;
-  if (apMode && !wifiHasConnected && apModeScrolls < 2) {
-    message = "AP mode, connect to NTPulse Wi-Fi to configure";
-  } else if (ipScrollsLeft > 0) {
-    message = ipText;
-  }
-  if (message) {
-    if (scrollingText != message) {
-      display.displayText(message, PA_LEFT, 30, 0, PA_SCROLL_LEFT, PA_SCROLL_LEFT);
-      scrollingText = message;
+  auto enqueue = [&](NotificationKind kind, const char *text, bool event) {
+    Notification *item = new (std::nothrow) Notification;
+    if (!item) {
+      Serial.println(F("[DISPLAY] Cannot queue notification: out of memory"));
+      return false;
     }
-    if (display.displayAnimate()) {
-      if (message == ipText) ipScrollsLeft--;
-      else apModeScrolls++;
-      display.displayReset();
-    }
-    return;
-  }
-  if (scrollingText) {
-    scrollingText = nullptr;
-    hasDisplayText = false;
-    animationRunning = false;
-    warningPending = false;
-    offlinePending = false;
-    phase = DisplayPhase::ClockHold;
-  }
-
-  auto setText = [&](const char *text, textEffect_t effectIn, uint16_t pause, textEffect_t effectOut) {
-    if (text != currentText) strlcpy(currentText, text, sizeof(currentText));
-    display.displayText(currentText, PA_CENTER, 80, pause, effectIn, effectOut);
+    item->kind = kind;
+    strlcpy(item->text, text, sizeof(item->text));
+    item->next = nullptr;
+    Notification *&queueHead = event ? eventHead : head;
+    Notification *&queueTail = event ? eventTail : tail;
+    if (queueTail) queueTail->next = item;
+    else queueHead = item;
+    queueTail = item;
+    return true;
   };
-  auto formatClock = [&](char *text, size_t size) {
+
+  auto showClock = [&]() {
+    char text[sizeof(clockText)];
     time_t now = time(nullptr);
     if (now < 1577836800) {
-      strlcpy(text, "--:--", size);
+      strlcpy(text, "--:--", sizeof(text));
     } else {
       struct tm local;
       localtime_r(&now, &local);
@@ -619,146 +598,98 @@ void updateDisplay() {
         if (hour == 0) hour = 12;
       }
       char colon = settings.colonBlinkEnabled && (local.tm_sec % 2) ? ' ' : ':';
-      snprintf(text, size, "%02d%c%02d", hour, colon, local.tm_min);
+      snprintf(text, sizeof(text), "%02d%c%02d", hour, colon, local.tm_min);
     }
-  };
-  auto startClockReturn = [&]() {
-    char text[sizeof(currentText)];
-    formatClock(text, sizeof(text));
-    setText(text, PA_SCROLL_UP, 0, PA_NO_EFFECT);
-    phase = DisplayPhase::ClockReturn;
-    animationRunning = true;
-  };
-  auto startReading = [&](DisplayPhase reading) {
-    char text[sizeof(currentText)];
-    if (reading == DisplayPhase::Temperature) {
-      snprintf(text, sizeof(text), "%dC", static_cast<int>(roundf(temperatureC)));
-    } else {
-      snprintf(text, sizeof(text), "%d%%", static_cast<int>(roundf(humidity)));
-    }
-    setText(text, PA_SCROLL_UP, READING_DURATION, PA_SCROLL_UP);
-    phase = reading;
-    animationRunning = true;
-  };
-  auto startNextReading = [&]() {
-    if (!sensorAvailable) {
-      startClockReturn();
-    } else if (settings.showTemperature) {
-      startReading(DisplayPhase::Temperature);
-    } else if (settings.showHumidity) {
-      startReading(DisplayPhase::Humidity);
-    } else {
-      startClockReturn();
+    if (!clockVisible || strcmp(text, clockText) != 0) {
+      strlcpy(clockText, text, sizeof(clockText));
+      display.displayText(clockText, PA_CENTER, 80, 0, PA_NO_EFFECT, PA_NO_EFFECT);
+      clockVisible = true;
     }
   };
 
-  if (!hasDisplayText) {
-    char text[sizeof(currentText)];
-    formatClock(text, sizeof(text));
-    setText(text, PA_NO_EFFECT, 0, PA_NO_EFFECT);
-    phaseStarted = millis();
-    lastClockUpdate = phaseStarted;
-    hasDisplayText = true;
-    return;
+  while (apMode && !wifiHasConnected && apModeQueued < 2) {
+    if (!enqueue(NotificationKind::Text, "AP mode, connect to NTPulse Wi-Fi to configure", true)) break;
+    ++apModeQueued;
+  }
+  while (ipScrollsLeft > 0) {
+    if (!enqueue(NotificationKind::Text, ipText, true)) break;
+    --ipScrollsLeft;
   }
 
-  bool animationComplete = display.displayAnimate();
-  if (animationRunning && animationComplete) {
-    animationRunning = false;
-    switch (phase) {
-      case DisplayPhase::ClockExit:
-        if (offlinePending || warningPending) {
-          if (offlinePending) {
-            offlinePending = false;
-            hasShownOffline = true;
-            lastOfflineShown = millis();
-            warningFrames = OFFLINE_SIGNAL;
-            warningFrameCount = OFFLINE_FRAME_COUNT;
-            warningFrameDuration = OFFLINE_FRAME_DURATION;
-          } else {
-            warningPending = false;
-            warningFrames = WIFI_SIGNAL;
-            warningFrameCount = WIFI_FRAME_COUNT;
-            warningFrameDuration = WIFI_FRAME_DURATION;
-          }
-          setText(warningFrames[0], PA_SCROLL_UP, 0, PA_NO_EFFECT);
-          phase = DisplayPhase::WifiEnter;
-          animationRunning = true;
-        } else {
-          startNextReading();
-        }
-        break;
-      case DisplayPhase::WifiEnter:
-        phase = DisplayPhase::WifiBlink;
-        phaseStarted = millis();
-        break;
-      case DisplayPhase::WifiExit:
-        startClockReturn();
-        break;
-      case DisplayPhase::Temperature:
-        if (sensorAvailable && settings.showHumidity) {
-          startReading(DisplayPhase::Humidity);
-        } else {
-          startClockReturn();
-        }
-        break;
-      case DisplayPhase::Humidity:
-        startClockReturn();
-        break;
-      case DisplayPhase::ClockReturn:
-        phase = DisplayPhase::ClockHold;
-        phaseStarted = millis();
-        lastClockUpdate = phaseStarted;
-        break;
-      case DisplayPhase::ClockHold:
-      case DisplayPhase::WifiBlink:
-        break;
-    }
-  }
-
-  if (phase == DisplayPhase::WifiBlink) {
-    size_t frame = (millis() - phaseStarted) / warningFrameDuration;
-    if (frame >= warningFrameCount) {
-      setText(warningFrames[0], PA_NO_EFFECT, 0, PA_SCROLL_UP);
-      phase = DisplayPhase::WifiExit;
-      animationRunning = true;
-    } else if (strcmp(warningFrames[frame], currentText) != 0) {
-      setText(warningFrames[frame], PA_NO_EFFECT, 0, PA_NO_EFFECT);
-    }
-  }
-
-  if (phase == DisplayPhase::ClockHold) {
-    unsigned long now = millis();
-    if (now - lastClockUpdate >= 250) {
-      lastClockUpdate = now;
-      char text[sizeof(currentText)];
-      formatClock(text, sizeof(text));
-      if (strcmp(text, currentText) != 0) {
-        setText(text, PA_NO_EFFECT, 0, PA_NO_EFFECT);
+  unsigned long now = millis();
+  while (now - lastRound >= NOTIFICATION_INTERVAL) {
+    lastRound += NOTIFICATION_INTERVAL;
+    secondRound = !secondRound;
+    if (sensorAvailable) {
+      char text[16];
+      if (settings.showTemperature) {
+        snprintf(text, sizeof(text), "%dC", static_cast<int>(roundf(temperatureC)));
+        enqueue(NotificationKind::Text, text, false);
+      }
+      if (settings.showHumidity) {
+        snprintf(text, sizeof(text), "%d%%", static_cast<int>(roundf(humidity)));
+        enqueue(NotificationKind::Text, text, false);
       }
     }
-
-    if ((!hasCheckedSignal || now - lastSignalCheck >= WIFI_WARNING_INTERVAL) &&
-        WiFi.status() == WL_CONNECTED) {
-      long rssi = WiFi.RSSI();
-      Serial.printf("[WIFI] Connected to %s, RSSI: %ld dBm\n", WiFi.SSID().c_str(), rssi);
-      warningPending = rssi < WEAK_RSSI_DBM;
-      hasCheckedSignal = true;
-      lastSignalCheck = now;
-    }
-
-    if (pingFailed && WiFi.status() == WL_CONNECTED &&
-        (!hasShownOffline || now - lastOfflineShown >= OFFLINE_WARNING_INTERVAL)) {
-      offlinePending = true;
-    }
-
-    if (offlinePending || warningPending || (now - phaseStarted >= CLOCK_DURATION && sensorAvailable &&
-        (settings.showTemperature || settings.showHumidity))) {
-      setText(currentText, PA_NO_EFFECT, 0, PA_SCROLL_UP);
-      phase = DisplayPhase::ClockExit;
-      animationRunning = true;
+    if (!secondRound) {
+      if (eventHead) {
+        if (tail) tail->next = eventHead;
+        else head = eventHead;
+        tail = eventTail;
+        eventHead = eventTail = nullptr;
+      }
+      if (WiFi.status() == WL_CONNECTED) {
+        long rssi = WiFi.RSSI();
+        Serial.printf("[WIFI] Connected to %s, RSSI: %ld dBm\n", WiFi.SSID().c_str(), rssi);
+        if (rssi < WEAK_RSSI_DBM) enqueue(NotificationKind::Wifi, "", false);
+        if (pingFailed) enqueue(NotificationKind::Offline, "", false);
+      }
     }
   }
+
+  if (active) {
+    if (active->kind == NotificationKind::Text) {
+      if (display.displayAnimate()) {
+        delete active;
+        active = nullptr;
+      }
+    } else {
+      const bool wifi = active->kind == NotificationKind::Wifi;
+      const char *const *frames = wifi ? WIFI_SIGNAL : OFFLINE_SIGNAL;
+      size_t count = wifi ? sizeof(WIFI_SIGNAL) / sizeof(WIFI_SIGNAL[0])
+                          : sizeof(OFFLINE_SIGNAL) / sizeof(OFFLINE_SIGNAL[0]);
+      unsigned long duration = wifi ? WIFI_FRAME_DURATION : OFFLINE_FRAME_DURATION;
+      display.displayAnimate();
+      if (now - frameStarted >= duration) {
+        frameStarted = now;
+        if (++warningFrame == count) {
+          delete active;
+          active = nullptr;
+        } else {
+          display.displayText(frames[warningFrame], PA_CENTER, 80, 0, PA_NO_EFFECT, PA_NO_EFFECT);
+        }
+      }
+    }
+  }
+
+  if (!active && head) {
+    active = head;
+    head = head->next;
+    if (!head) tail = nullptr;
+    clockVisible = false;
+    if (active->kind == NotificationKind::Text) {
+      display.displayText(active->text, PA_LEFT, 30, 0, PA_SCROLL_LEFT, PA_SCROLL_LEFT);
+    } else {
+      warningFrame = 0;
+      frameStarted = now;
+      const char *frame = active->kind == NotificationKind::Wifi ? WIFI_SIGNAL[0] : OFFLINE_SIGNAL[0];
+      display.displayText(frame, PA_CENTER, 80, 0, PA_NO_EFFECT, PA_NO_EFFECT);
+    }
+  } else if (!active && (!clockVisible || now - lastClockUpdate >= 250)) {
+    lastClockUpdate = now;
+    showClock();
+  }
+  if (!active) display.displayAnimate();
 }
 
 void setup() {

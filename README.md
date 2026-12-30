@@ -3,10 +3,11 @@
 NTPulse is a Wi-Fi clock for an ESP32-C3 SuperMini, a four-module MAX7219
 display and an optional SHT31-D sensor.
 
-The display shows local time, alternating with temperature in Celsius and
-relative humidity when the sensor is available. The web page configures Wi-Fi,
-timezone, two NTP servers, brightness, display flip, 12/24-hour time and colon
-blinking. Timezone changes use the bundled IANA-to-POSIX mappings.
+The display shows local time, with queued notifications for temperature in
+Celsius and relative humidity when the sensor is available. The web page
+configures Wi-Fi, timezone, two NTP servers, brightness, display flip,
+12/24-hour time and colon blinking. Timezone changes use the bundled
+IANA-to-POSIX mappings.
 
 ## Wiring
 
@@ -56,13 +57,20 @@ readings. Until the first NTP synchronization, the display shows `--:--`. A
 recovery access point remains available until the device restarts, even if Wi-Fi
 reconnects.
 
+Enabled sensor readings are queued every 10 seconds. Every second round,
+pending setup and IP messages and active Wi-Fi and internet warnings are also
+queued. Notifications are displayed in order without interrupting an
+animation; the clock continues running and reappears when the queue is empty.
+If notifications arrive faster than they can be displayed, the queue and the
+delay before they appear can grow. If memory runs out, the device logs an error
+to the serial monitor and cannot queue that notification.
+
 After each Wi-Fi connection, the IP address scrolls across the display twice.
-While the signal is weaker than -70 dBm, a Wi-Fi icon builds up from low to high,
-returns to low and flashes five times, at most once a minute.
+While the signal is weaker than -70 dBm, a queued Wi-Fi icon builds up from low
+to high, returns to low and flashes five times.
 
 While connected, the device pings 1.1.1.1 every 10 seconds. If there is no
-response, a "no internet" icon flashes for 5 seconds, at most once every 5
-minutes.
+response, a queued "no internet" icon flashes for 5 seconds.
 
 Leave the password field empty to retain an existing password. To switch to an
 open network, select **Use an open network**. The NTP server dropdowns are
