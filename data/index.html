@@ -52,13 +52,15 @@ Read LICENSE for details.
       <label><input id="flipDisplay" type="checkbox"> Flip display 180 degrees</label>
       <label><input id="twelveHourToggle" type="checkbox"> 12-hour clock</label>
       <label><input id="colonBlinkEnabled" type="checkbox"> Blink colon</label>
+      <label for="notificationInterval">Notification interval (seconds): <output id="notificationIntervalValue">30</output></label>
+      <input id="notificationInterval" name="notificationInterval" type="range" min="20" max="600" step="1" value="30">
       <small>Sensor readings and status notifications temporarily cover the clock, which continues running in the background. (Changes auto-save)</small>
     </fieldset>
     <fieldset>
       <legend>Sensor Notifications</legend>
       <label><input id="showTemperature" type="checkbox"> Show temperature (°C)</label>
       <label><input id="showHumidity" type="checkbox"> Show humidity (%)</label>
-      <small>Enabled readings are queued every 10 seconds when the sensor is available. (Changes auto-save)</small>
+      <small>Enabled readings are queued at the selected notification interval when the sensor is available. (Changes auto-save)</small>
     </fieldset>
     <fieldset>
       <legend>Wi-Fi settings</legend>
@@ -92,7 +94,11 @@ Read LICENSE for details.
       field("brightnessValue").textContent = field("brightness").value;
     });
 
-    const immediateFields = ["timeZone", "brightness", "flipDisplay", "twelveHourToggle", "colonBlinkEnabled", "showTemperature", "showHumidity"];
+    field("notificationInterval").addEventListener("input", () => {
+      field("notificationIntervalValue").textContent = field("notificationInterval").value;
+    });
+
+    const immediateFields = ["timeZone", "brightness", "flipDisplay", "twelveHourToggle", "colonBlinkEnabled", "notificationInterval", "showTemperature", "showHumidity"];
     
     for (const fieldName of immediateFields) {
       const elem = field(fieldName);
@@ -135,11 +141,12 @@ Read LICENSE for details.
             select.add(new Option(config[name], config[name]));
           }
         }
-        for (const name of ["ssid", "timeZone", "ntpServer1", "ntpServer2", "brightness"]) {
+        for (const name of ["ssid", "timeZone", "ntpServer1", "ntpServer2", "brightness", "notificationInterval"]) {
           field(name).value = config[name];
         }
         for (const name of checkboxes.slice(0, 5)) field(name).checked = config[name];
         field("brightnessValue").textContent = config.brightness;
+        field("notificationIntervalValue").textContent = config.notificationInterval;
         if (config.hasPassword) field("passwordHint").textContent = "Leave blank to keep the saved password.";
         if (wifiConnected) {
           field("ssid").readOnly = true;

@@ -6,8 +6,8 @@ display and an optional SHT31-D sensor.
 The display shows local time, with queued notifications for temperature in
 Celsius and relative humidity when the sensor is available. The web page
 configures Wi-Fi, timezone, two NTP servers, brightness, display flip,
-12/24-hour time and colon blinking. Timezone changes use the bundled
-IANA-to-POSIX mappings.
+12/24-hour time, colon blinking and notification interval. Timezone changes
+use the bundled IANA-to-POSIX mappings.
 
 ## Wiring
 
@@ -56,7 +56,9 @@ clock flashes; notifications are displayed normally. If the system time is not
 set, the clock displays `--:--`. A recovery access point remains available until
 the device restarts, even if Wi-Fi reconnects.
 
-Enabled sensor readings are queued every 10 seconds. Each reading scrolls to
+Enabled sensor readings are queued at the selected notification interval
+(20 seconds to 10 minutes, default 30 seconds). Changing the interval starts a
+new interval without cancelling queued notifications. Each reading scrolls to
 the center, pauses for half a second, then scrolls away. Every second round,
 active Wi-Fi and internet warnings are also queued. Notifications do not
 interrupt an animation; the clock continues running and reappears when the

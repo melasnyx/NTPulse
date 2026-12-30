@@ -40,7 +40,9 @@ constexpr char AP_PASSWORD[] = "12345678";
 constexpr unsigned long WIFI_TIMEOUT = 30000;
 constexpr unsigned long WIFI_RETRY = 30000;
 constexpr unsigned long SENSOR_INTERVAL = 5000;
-constexpr unsigned long NOTIFICATION_INTERVAL = 30000;
+constexpr int MIN_NOTIFICATION_INTERVAL = 20;
+constexpr int MAX_NOTIFICATION_INTERVAL = 600;
+constexpr int DEFAULT_NOTIFICATION_INTERVAL = 30;
 constexpr uint16_t SENSOR_NOTIFICATION_PAUSE = 500;
 constexpr unsigned long AP_CLOCK_FLASH_INTERVAL = 500;
 constexpr int WEAK_RSSI_DBM = -70;
@@ -57,6 +59,7 @@ struct Settings {
   String ntpServer1 = "pool.ntp.org";
   String ntpServer2 = "time.nist.gov";
   int brightness = 0;
+  int notificationInterval = DEFAULT_NOTIFICATION_INTERVAL;
   bool flipDisplay = false;
   bool twelveHourToggle = false;
   bool colonBlinkEnabled = true;
@@ -102,6 +105,17 @@ bool validNtpServer(const String &serverName) {
   return true;
 }
 
+bool parseNotificationInterval(const String &value, int &interval) {
+  if (value.isEmpty() || value.length() > 3) return false;
+  for (size_t i = 0; i < value.length(); ++i) {
+    if (!isDigit(value[i])) return false;
+  }
+  int parsed = value.toInt();
+  if (parsed < MIN_NOTIFICATION_INTERVAL || parsed > MAX_NOTIFICATION_INTERVAL) return false;
+  interval = parsed;
+  return true;
+}
+
 bool loadSettings() {
   if (!LittleFS.exists("/config.json") && LittleFS.exists("/config.bak")) {
     if (!LittleFS.rename("/config.bak", "/config.json")) {
@@ -143,6 +157,15 @@ bool loadSettings() {
     settings.ntpServer2 = "time.nist.gov";
   }
   settings.brightness = constrain(doc["brightness"] | 0, -1, 15);
+  if (!doc["notificationInterval"].isUnbound()) {
+    if (doc["notificationInterval"].is<int>() &&
+        doc["notificationInterval"].as<int>() >= MIN_NOTIFICATION_INTERVAL &&
+        doc["notificationInterval"].as<int>() <= MAX_NOTIFICATION_INTERVAL) {
+      settings.notificationInterval = doc["notificationInterval"].as<int>();
+    } else {
+      Serial.println(F("[CONFIG] Invalid notification interval; using 30 seconds"));
+    }
+  }
   settings.flipDisplay = doc["flipDisplay"] | false;
   settings.twelveHourToggle = doc["twelveHourToggle"] | false;
   settings.colonBlinkEnabled = doc["colonBlinkEnabled"] | true;
@@ -160,6 +183,7 @@ bool saveSettings(const Settings &next) {
   doc["ntpServer1"] = next.ntpServer1;
   doc["ntpServer2"] = next.ntpServer2;
   doc["brightness"] = next.brightness;
+  doc["notificationInterval"] = next.notificationInterval;
   doc["flipDisplay"] = next.flipDisplay;
   doc["twelveHourToggle"] = next.twelveHourToggle;
   doc["colonBlinkEnabled"] = next.colonBlinkEnabled;
@@ -381,6 +405,7 @@ void setupWebServer() {
     doc["ntpServer1"] = settings.ntpServer1;
     doc["ntpServer2"] = settings.ntpServer2;
     doc["brightness"] = settings.brightness;
+    doc["notificationInterval"] = settings.notificationInterval;
     doc["flipDisplay"] = settings.flipDisplay;
     doc["twelveHourToggle"] = settings.twelveHourToggle;
     doc["colonBlinkEnabled"] = settings.colonBlinkEnabled;
@@ -403,7 +428,15 @@ void setupWebServer() {
       if (!request->hasParam(key, true)) return String("");
       return request->getParam(key, true)->value(); 
     };
-    
+
+    bool hasNotificationInterval = request->hasParam("notificationInterval", true);
+    int notificationInterval = settings.notificationInterval;
+    if (hasNotificationInterval &&
+        !parseNotificationInterval(value("notificationInterval"), notificationInterval)) {
+      request->send(400, "text/plain", "Invalid notification interval");
+      return;
+    }
+
     bool changed = false;
     if (request->hasParam("timeZone", true)) {
       String tz = value("timeZone");
@@ -452,12 +485,14 @@ void setupWebServer() {
       changed = true;
     }
     
-    if (changed) {
+    if (changed || hasNotificationInterval) {
       Settings toSave = settings;
+      toSave.notificationInterval = notificationInterval;
       if (!saveSettings(toSave)) {
         request->send(500, "text/plain", "Failed to save settings");
         return;
       }
+      if (hasNotificationInterval) settings.notificationInterval = notificationInterval;
     }
     request->send(200, "text/plain", "Settings applied");
   });
@@ -490,6 +525,11 @@ void setupWebServer() {
       return;
     }
     next.brightness = brightness.toInt();
+    if (request->hasParam("notificationInterval", true) &&
+        !parseNotificationInterval(value("notificationInterval"), next.notificationInterval)) {
+      request->send(400, "text/plain", "Invalid notification interval");
+      return;
+    }
     next.flipDisplay = value("flipDisplay") == "true";
     next.twelveHourToggle = value("twelveHourToggle") == "true";
     next.colonBlinkEnabled = value("colonBlinkEnabled") == "true";
@@ -559,6 +599,7 @@ void updateDisplay() {
   static Notification *eventTail = nullptr;
   static Notification *active = nullptr;
   static unsigned long lastRound = millis();
+  static unsigned long scheduledInterval = 0;
   static unsigned long lastClockUpdate = 0;
   static unsigned long frameStarted = 0;
   static size_t warningFrame = 0;
@@ -613,8 +654,13 @@ void updateDisplay() {
   }
 
   unsigned long now = millis();
-  while (now - lastRound >= NOTIFICATION_INTERVAL) {
-    lastRound += NOTIFICATION_INTERVAL;
+  unsigned long interval = static_cast<unsigned long>(settings.notificationInterval) * 1000UL;
+  if (interval != scheduledInterval) {
+    scheduledInterval = interval;
+    lastRound = now;
+  }
+  while (now - lastRound >= interval) {
+    lastRound += interval;
     secondRound = !secondRound;
     if (sensorAvailable) {
       char text[16];
