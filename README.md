@@ -73,14 +73,13 @@ default NTP server.
 
 ## Troubleshooting
 
-### Flashing signal icon
+### Flashing icon
 
 ![Flashing signal icon](assets/signal-strenght.png)
 
 The clock is too far from the Wi-Fi access point. Move it closer to improve
 the signal.
 
-### Flashing no-internet icon
 
 ![Flashing no-internet icon](assets/no-internet.png)
 
