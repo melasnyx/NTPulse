@@ -5,7 +5,7 @@ display and an optional SHT31-D sensor.
 
 The display shows local time, with queued notifications for temperature in
 Celsius and relative humidity when the sensor is available. The web page
-configures Wi-Fi, timezone, two NTP servers, brightness, display flip,
+configures Wi-Fi, mDNS hostname, timezone, two NTP servers, brightness, display flip,
 12/24-hour time, colon blinking and notification interval. Timezone changes
 use the bundled IANA-to-POSIX mappings.
 
@@ -49,7 +49,10 @@ starts the `NTPulse` setup access point with password `12345678`. Connect to
 it and open `http://192.168.4.1/`. The default setup password is public; use
 this access point only in a trusted environment. After saving settings, the
 device restarts and joins the configured network. The serial monitor at 115200
-baud prints its IP address; the existing saved hostname is also used for mDNS.
+baud prints its IP address. The page is also available through mDNS at
+`http://<hostname>.local/` (default `http://ntpulse.local/`). The hostname can
+be changed on the settings page (1-63 letters, digits or hyphens, not starting
+or ending with a hyphen) and takes effect after **Save and restart**.
 If the connection drops, the clock keeps running from its last synchronized
 time while the device retries Wi-Fi. While the setup access point is active, the
 clock flashes; notifications are displayed normally. If the system time is not

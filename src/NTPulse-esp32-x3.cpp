@@ -105,6 +105,15 @@ bool validNtpServer(const String &serverName) {
   return true;
 }
 
+bool validHostname(const String &hostname) {
+  if (hostname.isEmpty() || hostname.length() > 63 || hostname.startsWith("-") || hostname.endsWith("-")) return false;
+  for (size_t i = 0; i < hostname.length(); ++i) {
+    char c = hostname[i];
+    if (!isalnum(static_cast<unsigned char>(c)) && c != '-') return false;
+  }
+  return true;
+}
+
 bool parseNotificationInterval(const String &value, int &interval) {
   if (value.isEmpty() || value.length() > 3) return false;
   for (size_t i = 0; i < value.length(); ++i) {
@@ -140,6 +149,10 @@ bool loadSettings() {
   settings.ssid = doc["ssid"] | "";
   settings.password = doc["password"] | "";
   settings.hostname = doc["hostname"] | "ntpulse";
+  if (!validHostname(settings.hostname)) {
+    Serial.println(F("[CONFIG] Invalid hostname; using ntpulse"));
+    settings.hostname = "ntpulse";
+  }
   settings.timeZone = doc["timeZone"] | "UTC";
   if (settings.timeZone == "Etc/UTC" || settings.timeZone.isEmpty()) settings.timeZone = "UTC";
   if (!validTimezone(settings.timeZone)) {
@@ -399,6 +412,7 @@ void setupWebServer() {
     }
     JsonDocument doc;
     doc["ssid"] = settings.ssid;
+    doc["hostname"] = settings.hostname;
     doc["hasPassword"] = !settings.password.isEmpty();
     doc["wifiConnected"] = WiFi.status() == WL_CONNECTED;
     doc["timeZone"] = settings.timeZone;
@@ -528,6 +542,11 @@ void setupWebServer() {
     if (request->hasParam("notificationInterval", true) &&
         !parseNotificationInterval(value("notificationInterval"), next.notificationInterval)) {
       request->send(400, "text/plain", "Invalid notification interval");
+      return;
+    }
+    if (request->hasParam("hostname", true)) next.hostname = value("hostname");
+    if (!validHostname(next.hostname)) {
+      request->send(400, "text/plain", "Invalid hostname");
       return;
     }
     next.flipDisplay = value("flipDisplay") == "true";

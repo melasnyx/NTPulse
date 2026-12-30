@@ -26,6 +26,7 @@ Read LICENSE for details.
     button.danger { background: #a83c46; margin-top: .5rem; }
     button:disabled { opacity: .6; cursor: wait; }
     small { color: #bac6e4; }
+    .suffixed { display: flex; align-items: center; gap: .4rem; }
     #passwordHint, #rebootHint { display: block; }
     #message { white-space: pre-wrap; }
     .error { color: #ffaaaa; }
@@ -72,6 +73,12 @@ Read LICENSE for details.
       <small id="passwordHint">Leave blank for an open network.</small>
       <small id="rebootHint">To change SSID or password reset Wi-Fi credentials.</small>
       <label><input id="clearPassword" type="checkbox"> Use an open network (clear saved password)</label>
+      <label for="hostname">Device hostname (mDNS)</label>
+      <div class="suffixed">
+        <input id="hostname" name="hostname" required pattern="[A-Za-z0-9]([A-Za-z0-9\-]{0,61}[A-Za-z0-9])?" title="Up to 63 letters, digits and hyphens; cannot start or end with a hyphen." autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="hostnameSuffix">
+        <span id="hostnameSuffix">.local</span>
+      </div>
+      <small>Open the clock at http://&lt;hostname&gt;.local/. Use letters, digits and hyphens. Applied with Save and restart.</small>
       <button id="save" type="submit" disabled>Save and restart</button>
       <button id="resetWifi" class="danger" type="button" disabled>Reset Wi-Fi credentials</button>
     </fieldset>
@@ -101,6 +108,11 @@ Read LICENSE for details.
       notificationIntervalChanged = true;
       field("notificationIntervalValue").textContent = field("notificationInterval").value;
       field("notificationIntervalHint").hidden = true;
+    });
+
+    // mDNS adds ".local" itself, so only the bare name is saved.
+    field("hostname").addEventListener("change", () => {
+      field("hostname").value = field("hostname").value.trim().replace(/\.local\.?$/i, "");
     });
 
     const immediateFields = ["timeZone", "brightness", "flipDisplay", "twelveHourToggle", "colonBlinkEnabled", "notificationInterval", "showTemperature", "showHumidity"];
@@ -146,7 +158,7 @@ Read LICENSE for details.
             select.add(new Option(config[name], config[name]));
           }
         }
-        for (const name of ["ssid", "timeZone", "ntpServer1", "ntpServer2", "brightness", "notificationInterval"]) {
+        for (const name of ["ssid", "hostname", "timeZone", "ntpServer1", "ntpServer2", "brightness", "notificationInterval"]) {
           field(name).value = config[name];
         }
         for (const name of checkboxes.slice(0, 5)) field(name).checked = config[name];
