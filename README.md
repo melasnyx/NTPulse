@@ -56,7 +56,8 @@ clock flashes; notifications are displayed normally. If the system time is not
 set, the clock displays `--:--`. A recovery access point remains available until
 the device restarts, even if Wi-Fi reconnects.
 
-Enabled sensor readings are queued every 10 seconds. Every second round,
+Enabled sensor readings are queued every 10 seconds. Each reading scrolls to
+the center, pauses for half a second, then scrolls away. Every second round,
 pending IP messages and active Wi-Fi and internet warnings are also queued.
 Notifications are displayed in order without interrupting an animation; the
 clock continues running and reappears when the queue is empty. If notifications

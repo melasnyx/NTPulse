@@ -40,7 +40,8 @@ constexpr char AP_PASSWORD[] = "12345678";
 constexpr unsigned long WIFI_TIMEOUT = 30000;
 constexpr unsigned long WIFI_RETRY = 30000;
 constexpr unsigned long SENSOR_INTERVAL = 5000;
-constexpr unsigned long NOTIFICATION_INTERVAL = 10000;
+constexpr unsigned long NOTIFICATION_INTERVAL = 20000;
+constexpr uint16_t SENSOR_NOTIFICATION_PAUSE = 500;
 constexpr unsigned long AP_CLOCK_FLASH_INTERVAL = 500;
 constexpr int WEAK_RSSI_DBM = -70;
 constexpr unsigned long WIFI_FRAME_DURATION = 300;
@@ -539,7 +540,7 @@ void setupWebServer() {
 }
 
 void updateDisplay() {
-  enum class NotificationKind { Text, Wifi, Offline };
+  enum class NotificationKind { Text, Sensor, Wifi, Offline };
   struct Notification {
     NotificationKind kind;
     char text[48];
@@ -620,11 +621,11 @@ void updateDisplay() {
       char text[16];
       if (settings.showTemperature) {
         snprintf(text, sizeof(text), "%dC", static_cast<int>(roundf(temperatureC)));
-        enqueue(NotificationKind::Text, text, false);
+        enqueue(NotificationKind::Sensor, text, false);
       }
       if (settings.showHumidity) {
         snprintf(text, sizeof(text), "%d%%", static_cast<int>(roundf(humidity)));
-        enqueue(NotificationKind::Text, text, false);
+        enqueue(NotificationKind::Sensor, text, false);
       }
     }
     if (!secondRound) {
@@ -644,7 +645,7 @@ void updateDisplay() {
   }
 
   if (active) {
-    if (active->kind == NotificationKind::Text) {
+    if (active->kind == NotificationKind::Text || active->kind == NotificationKind::Sensor) {
       if (display.displayAnimate()) {
         delete active;
         active = nullptr;
@@ -673,7 +674,10 @@ void updateDisplay() {
     head = head->next;
     if (!head) tail = nullptr;
     clockVisible = false;
-    if (active->kind == NotificationKind::Text) {
+    if (active->kind == NotificationKind::Sensor) {
+      display.displayClear();
+      display.displayText(active->text, PA_CENTER, 30, SENSOR_NOTIFICATION_PAUSE, PA_SCROLL_LEFT, PA_SCROLL_LEFT);
+    } else if (active->kind == NotificationKind::Text) {
       display.displayText(active->text, PA_LEFT, 30, 0, PA_SCROLL_LEFT, PA_SCROLL_LEFT);
     } else {
       warningFrame = 0;
