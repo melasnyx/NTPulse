@@ -57,9 +57,10 @@ set, the clock displays `--:--`. A recovery access point remains available until
 the device restarts, even if Wi-Fi reconnects.
 
 Enabled sensor readings are queued at the selected notification interval
-(20 seconds to 10 minutes, default 30 seconds). Changing the interval starts a
-new interval without cancelling queued notifications. Each reading scrolls to
-the center, pauses for half a second, then scrolls away. Every second round,
+(20 seconds to 10 minutes, in 10-second steps, default 30 seconds). Previously
+saved values remain unchanged until the slider is moved. Changing the interval
+starts a new interval without cancelling queued notifications. Each reading
+scrolls to the center, pauses for half a second, then scrolls away. Every second round,
 active Wi-Fi and internet warnings are also queued. Notifications do not
 interrupt an animation; the clock continues running and reappears when the
 queue is empty. If notifications arrive faster than they can be displayed,

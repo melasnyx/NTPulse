@@ -53,7 +53,8 @@ Read LICENSE for details.
       <label><input id="twelveHourToggle" type="checkbox"> 12-hour clock</label>
       <label><input id="colonBlinkEnabled" type="checkbox"> Blink colon</label>
       <label for="notificationInterval">Notification interval (seconds): <output id="notificationIntervalValue">30</output></label>
-      <input id="notificationInterval" name="notificationInterval" type="range" min="20" max="600" step="1" value="30">
+      <input id="notificationInterval" name="notificationInterval" type="range" min="20" max="600" step="10" value="30">
+      <small id="notificationIntervalHint" hidden>The saved interval is shown above; the slider position is rounded until you change it.</small>
       <small>Sensor readings and status notifications. (Changes auto-save)</small>
     </fieldset>
     <fieldset>
@@ -84,6 +85,8 @@ Read LICENSE for details.
     const field = id => document.getElementById(id);
     const checkboxes = ["flipDisplay", "twelveHourToggle", "colonBlinkEnabled", "showTemperature", "showHumidity",  "clearPassword"];
     let wifiConnected = false;
+    let loadedNotificationInterval = 30;
+    let notificationIntervalChanged = false;
 
     function showMessage(text, error = false) {
       message.textContent = text;
@@ -95,7 +98,9 @@ Read LICENSE for details.
     });
 
     field("notificationInterval").addEventListener("input", () => {
+      notificationIntervalChanged = true;
       field("notificationIntervalValue").textContent = field("notificationInterval").value;
+      field("notificationIntervalHint").hidden = true;
     });
 
     const immediateFields = ["timeZone", "brightness", "flipDisplay", "twelveHourToggle", "colonBlinkEnabled", "notificationInterval", "showTemperature", "showHumidity"];
@@ -146,7 +151,9 @@ Read LICENSE for details.
         }
         for (const name of checkboxes.slice(0, 5)) field(name).checked = config[name];
         field("brightnessValue").textContent = config.brightness;
+        loadedNotificationInterval = config.notificationInterval;
         field("notificationIntervalValue").textContent = config.notificationInterval;
+        field("notificationIntervalHint").hidden = Number(field("notificationInterval").value) === config.notificationInterval;
         if (config.hasPassword) field("passwordHint").textContent = "Leave blank to keep the saved password.";
         if (wifiConnected) {
           field("ssid").readOnly = true;
@@ -165,6 +172,7 @@ Read LICENSE for details.
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const data = new URLSearchParams(new FormData(form));
+      if (!notificationIntervalChanged) data.set("notificationInterval", loadedNotificationInterval);
       if (wifiConnected) data.set("password", "");
       for (const name of checkboxes) data.set(name, String(field(name).checked));
       save.disabled = true;

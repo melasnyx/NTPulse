@@ -677,7 +677,7 @@ void updateDisplay() {
       if (WiFi.status() == WL_CONNECTED) {
         long rssi = WiFi.RSSI();
         Serial.printf("[WIFI] Connected to %s, RSSI: %ld dBm\n", WiFi.SSID().c_str(), rssi);
-        if (rssi < WEAK_RSSI_DBM) enqueue(NotificationKind::Wifi, "", false);
+        if (rssi <= WEAK_RSSI_DBM) enqueue(NotificationKind::Wifi, "", false);
         if (pingFailed) enqueue(NotificationKind::Offline, "", false);
       }
     }
@@ -739,6 +739,7 @@ void updateDisplay() {
 
 void setup() {
   Serial.begin(115200);
+  delay(300);
   fsReady = LittleFS.begin(false);
   if (!fsReady) Serial.println(F("[FS] Mount failed; upload LittleFS without erasing settings"));
   else configReadable = loadSettings();
