@@ -19,9 +19,9 @@ Check LICENSE for details.
 #include <Wire.h>
 #include <time.h>
 #include <ping/ping_sock.h>
-#include "tzones.h"
-#include "ntpservers.h"
-#include "eight_bit.h"
+#include "lib/tzones.h"
+#include "lib/ntpservers.h"
+#include "lib/eight_bit.h"
 
 
 #if defined(CONFIG_IDF_TARGET_ESP32C3)

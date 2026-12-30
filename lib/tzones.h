@@ -485,6 +485,7 @@ inline const char* getPosix(const char* iana) {
         if (strcmp(iana, tz_mappings[i].iana) == 0)
             return tz_mappings[i].posix;
     }
+    return nullptr;
 }
 
 #endif
