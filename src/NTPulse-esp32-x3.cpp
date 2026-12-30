@@ -41,6 +41,7 @@ constexpr unsigned long WIFI_TIMEOUT = 30000;
 constexpr unsigned long WIFI_RETRY = 30000;
 constexpr unsigned long SENSOR_INTERVAL = 5000;
 constexpr unsigned long NOTIFICATION_INTERVAL = 10000;
+constexpr unsigned long AP_CLOCK_FLASH_INTERVAL = 500;
 constexpr int WEAK_RSSI_DBM = -70;
 constexpr unsigned long WIFI_FRAME_DURATION = 300;
 constexpr char PING_TARGET[] = "1.1.1.1";
@@ -69,7 +70,6 @@ MD_Parola display(MD_MAX72XX::FC16_HW, DEFAULT_DATA, DEFAULT_CLK, DEFAULT_CS, 4)
 bool fsReady = false;
 bool configReadable = true;
 bool apMode = false;
-bool wifiHasConnected = false;
 char ipText[16] = "";
 uint8_t ipScrollsLeft = 0;
 esp_ping_handle_t pingSession = nullptr;
@@ -319,7 +319,6 @@ void updateNetwork() {
     lastWifiAttempt = millis() - WIFI_RETRY;
   }
   wasConnected = connected;
-  if (connected) wifiHasConnected = true;
   if (!connected && !settings.ssid.isEmpty()) {
     if (!apMode && millis() - lastWifiAttempt >= WIFI_TIMEOUT) startAccessPoint();
     if (apMode && millis() - lastWifiAttempt >= WIFI_RETRY) {
@@ -563,7 +562,6 @@ void updateDisplay() {
   static unsigned long frameStarted = 0;
   static size_t warningFrame = 0;
   static bool secondRound = false;
-  static uint8_t apModeQueued = 0;
   static char clockText[16] = "";
   static bool clockVisible = false;
 
@@ -587,7 +585,9 @@ void updateDisplay() {
   auto showClock = [&]() {
     char text[sizeof(clockText)];
     time_t now = time(nullptr);
-    if (now < 1577836800) {
+    if (apMode && (millis() / AP_CLOCK_FLASH_INTERVAL) % 2 != 0) {
+      strlcpy(text, " ", sizeof(text));
+    } else if (now < 1577836800) {
       strlcpy(text, "--:--", sizeof(text));
     } else {
       struct tm local;
@@ -607,10 +607,6 @@ void updateDisplay() {
     }
   };
 
-  while (apMode && !wifiHasConnected && apModeQueued < 2) {
-    if (!enqueue(NotificationKind::Text, "AP mode, connect to NTPulse Wi-Fi to configure", true)) break;
-    ++apModeQueued;
-  }
   while (ipScrollsLeft > 0) {
     if (!enqueue(NotificationKind::Text, ipText, true)) break;
     --ipScrollsLeft;

@@ -51,19 +51,18 @@ this access point only in a trusted environment. After saving settings, the
 device restarts and joins the configured network. The serial monitor at 115200
 baud prints its IP address; the existing saved hostname is also used for mDNS.
 If the connection drops, the clock keeps running from its last synchronized
-time while the device retries Wi-Fi. If the device starts in setup AP mode, the
-display scrolls the AP mode message twice, then returns to the clock and sensor
-readings. Until the first NTP synchronization, the display shows `--:--`. A
-recovery access point remains available until the device restarts, even if Wi-Fi
-reconnects.
+time while the device retries Wi-Fi. While the setup access point is active, the
+clock flashes; notifications are displayed normally. If the system time is not
+set, the clock displays `--:--`. A recovery access point remains available until
+the device restarts, even if Wi-Fi reconnects.
 
 Enabled sensor readings are queued every 10 seconds. Every second round,
-pending setup and IP messages and active Wi-Fi and internet warnings are also
-queued. Notifications are displayed in order without interrupting an
-animation; the clock continues running and reappears when the queue is empty.
-If notifications arrive faster than they can be displayed, the queue and the
-delay before they appear can grow. If memory runs out, the device logs an error
-to the serial monitor and cannot queue that notification.
+pending IP messages and active Wi-Fi and internet warnings are also queued.
+Notifications are displayed in order without interrupting an animation; the
+clock continues running and reappears when the queue is empty. If notifications
+arrive faster than they can be displayed, the queue and the delay before they
+appear can grow. If memory runs out, the device logs an error to the serial
+monitor and cannot queue that notification.
 
 After each Wi-Fi connection, the IP address scrolls across the display twice.
 While the signal is weaker than -70 dBm, a queued Wi-Fi icon builds up from low
