@@ -40,7 +40,7 @@ constexpr char AP_PASSWORD[] = "12345678";
 constexpr unsigned long WIFI_TIMEOUT = 30000;
 constexpr unsigned long WIFI_RETRY = 30000;
 constexpr unsigned long SENSOR_INTERVAL = 5000;
-constexpr unsigned long NOTIFICATION_INTERVAL = 20000;
+constexpr unsigned long NOTIFICATION_INTERVAL = 30000;
 constexpr uint16_t SENSOR_NOTIFICATION_PAUSE = 500;
 constexpr unsigned long AP_CLOCK_FLASH_INTERVAL = 500;
 constexpr int WEAK_RSSI_DBM = -70;
@@ -72,7 +72,7 @@ bool fsReady = false;
 bool configReadable = true;
 bool apMode = false;
 char ipText[16] = "";
-uint8_t ipScrollsLeft = 0;
+bool ipNotificationPending = false;
 esp_ping_handle_t pingSession = nullptr;
 volatile bool pingFailed = false;
 // Same width as the Wi-Fi icons (chars 193-195), so flashing doesn't shift them.
@@ -306,7 +306,7 @@ void updateNetwork() {
     Serial.print(F("[WIFI] Connected: "));
     Serial.println(WiFi.localIP());
     strlcpy(ipText, WiFi.localIP().toString().c_str(), sizeof(ipText));
-    ipScrollsLeft = 2;
+    ipNotificationPending = true;
     startTime();
     startPing();
     if (mdnsRunning) MDNS.end();
@@ -608,9 +608,8 @@ void updateDisplay() {
     }
   };
 
-  while (ipScrollsLeft > 0) {
-    if (!enqueue(NotificationKind::Text, ipText, true)) break;
-    --ipScrollsLeft;
+  if (ipNotificationPending && enqueue(NotificationKind::Text, ipText, true)) {
+    ipNotificationPending = false;
   }
 
   unsigned long now = millis();
@@ -629,12 +628,6 @@ void updateDisplay() {
       }
     }
     if (!secondRound) {
-      if (eventHead) {
-        if (tail) tail->next = eventHead;
-        else head = eventHead;
-        tail = eventTail;
-        eventHead = eventTail = nullptr;
-      }
       if (WiFi.status() == WL_CONNECTED) {
         long rssi = WiFi.RSSI();
         Serial.printf("[WIFI] Connected to %s, RSSI: %ld dBm\n", WiFi.SSID().c_str(), rssi);
@@ -669,10 +662,16 @@ void updateDisplay() {
     }
   }
 
-  if (!active && head) {
-    active = head;
-    head = head->next;
-    if (!head) tail = nullptr;
+  if (!active && (eventHead || head)) {
+    if (eventHead) {
+      active = eventHead;
+      eventHead = eventHead->next;
+      if (!eventHead) eventTail = nullptr;
+    } else {
+      active = head;
+      head = head->next;
+      if (!head) tail = nullptr;
+    }
     clockVisible = false;
     if (active->kind == NotificationKind::Sensor) {
       display.displayClear();
