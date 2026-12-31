@@ -81,6 +81,13 @@ queue is empty. If notifications arrive faster than they can be displayed,
 the queue and the delay before they appear can grow so going below 20s interval is not recommended. 
 If memory runs out, the device logs an error to the serial monitor and cannot queue that notification.
 
+The countdown timer accepts hours from 0 to 9 and minutes and seconds from 0 to
+59. While visible, it takes over the display; use Hide timer to return to the
+clock and notifications without stopping the countdown. The timer can be paused
+or resumed; Stop timer stops and resets it. At zero, `0:00:00` flashes in inverted display for 10 seconds
+before the normal display resumes. Timer state is temporary and is cleared on
+restart.
+
 
 
 ## Troubleshooting

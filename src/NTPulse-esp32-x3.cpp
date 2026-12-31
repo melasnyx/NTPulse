@@ -67,10 +67,22 @@ struct Settings {
   bool showHumidity = true;
 };
 
+struct CountdownTimer {
+  uint32_t remainingSeconds = 0;
+  uint32_t deadline = 0;
+  uint32_t completedAt = 0;
+  bool active = false;
+  bool running = false;
+  bool paused = false;
+  bool visible = true;
+  bool completed = false;
+};
+
 Settings settings;
+CountdownTimer countdownTimer;
 AsyncWebServer server(80);
 DNSServer dnsServer;
-MD_Parola display(MD_MAX72XX::FC16_HW, DEFAULT_DATA, DEFAULT_CLK, DEFAULT_CS, 4);
+MD_Parola display(MD_MAX72XX::FC16_HW, DEFAULT_DATA, DEFAULT_CLK, DEFAULT_CS, 5);
 bool fsReady = false;
 bool configReadable = true;
 bool apMode = false;
@@ -123,6 +135,45 @@ bool parseNotificationInterval(const String &value, int &interval) {
   if (parsed < MIN_NOTIFICATION_INTERVAL || parsed > MAX_NOTIFICATION_INTERVAL) return false;
   interval = parsed;
   return true;
+}
+
+bool parseTimerPart(const String &value, uint8_t maximum, uint8_t &part) {
+  if (value.isEmpty() || value.length() > 2) return false;
+  for (size_t i = 0; i < value.length(); ++i) {
+    if (!isDigit(value[i])) return false;
+  }
+  int parsed = value.toInt();
+  if (parsed < 0 || parsed > maximum) return false;
+  part = static_cast<uint8_t>(parsed);
+  return true;
+}
+
+uint32_t timerRemainingSeconds() {
+  if (!countdownTimer.running) return countdownTimer.remainingSeconds;
+  int32_t milliseconds = static_cast<int32_t>(countdownTimer.deadline - millis());
+  if (milliseconds <= 0) return 0;
+  return (static_cast<uint32_t>(milliseconds) + 999) / 1000;
+}
+
+void completeTimer(uint32_t now) {
+  countdownTimer.remainingSeconds = 0;
+  countdownTimer.running = false;
+  countdownTimer.paused = false;
+  countdownTimer.completed = true;
+  countdownTimer.completedAt = now;
+}
+
+void sendTimerStatus(AsyncWebServerRequest *request) {
+  JsonDocument doc;
+  doc["active"] = countdownTimer.active;
+  doc["running"] = countdownTimer.running;
+  doc["paused"] = countdownTimer.paused;
+  doc["visible"] = countdownTimer.visible;
+  doc["completed"] = countdownTimer.completed;
+  doc["remainingSeconds"] = timerRemainingSeconds();
+  String output;
+  serializeJson(doc, output);
+  request->send(200, "application/json", output);
 }
 
 bool loadSettings() {
@@ -433,6 +484,74 @@ void setupWebServer() {
     serializeJson(doc, output);
     request->send(200, "application/json", output);
   });
+  server.on("/api/timer", HTTP_GET, [](AsyncWebServerRequest *request) {
+    sendTimerStatus(request);
+  });
+  server.on("/api/timer", HTTP_POST, [](AsyncWebServerRequest *request) {
+    auto value = [request](const char *key) {
+      if (!request->hasParam(key, true)) return String("");
+      return request->getParam(key, true)->value();
+    };
+    String action = value("action");
+    uint32_t now = millis();
+
+    if (action == "start") {
+      uint8_t hours, minutes, seconds;
+      if (!parseTimerPart(value("hours"), 9, hours) ||
+          !parseTimerPart(value("minutes"), 59, minutes) ||
+          !parseTimerPart(value("seconds"), 59, seconds)) {
+        request->send(400, "text/plain", "Invalid timer duration");
+        return;
+      }
+      uint32_t duration = static_cast<uint32_t>(hours) * 3600UL +
+                          static_cast<uint32_t>(minutes) * 60UL + seconds;
+      if (duration == 0) {
+        request->send(400, "text/plain", "Timer duration must be greater than zero");
+        return;
+      }
+      countdownTimer.remainingSeconds = duration;
+      countdownTimer.deadline = now + duration * 1000UL;
+      countdownTimer.active = true;
+      countdownTimer.running = true;
+      countdownTimer.paused = false;
+      countdownTimer.completed = false;
+      countdownTimer.visible = true;
+    } else if (action == "pause") {
+      if (!countdownTimer.active || !countdownTimer.running) {
+        request->send(409, "text/plain", "Timer is not running");
+        return;
+      }
+      uint32_t remaining = timerRemainingSeconds();
+      if (remaining == 0) {
+        completeTimer(now);
+      } else {
+        countdownTimer.remainingSeconds = remaining;
+        countdownTimer.running = false;
+        countdownTimer.paused = true;
+      }
+    } else if (action == "resume") {
+      if (!countdownTimer.active || !countdownTimer.paused) {
+        request->send(409, "text/plain", "Timer is not paused");
+        return;
+      }
+      countdownTimer.deadline = now + countdownTimer.remainingSeconds * 1000UL;
+      countdownTimer.running = true;
+      countdownTimer.paused = false;
+    } else if (action == "reset") {
+      countdownTimer = CountdownTimer{};
+    } else if (action == "toggle") {
+      if (!countdownTimer.active) {
+        request->send(409, "text/plain", "No active timer");
+        return;
+      }
+      countdownTimer.visible = !countdownTimer.visible;
+    } else {
+      request->send(400, "text/plain", "Invalid timer action");
+      return;
+    }
+
+    sendTimerStatus(request);
+  });
   server.on("/api/apply", HTTP_POST, [](AsyncWebServerRequest *request) {
     if (!fsReady || !configReadable) {
       request->send(500, "text/plain", "Configuration unavailable; check serial output.");
@@ -624,7 +743,12 @@ void updateDisplay() {
   static size_t warningFrame = 0;
   static bool secondRound = false;
   static char clockText[16] = "";
+  static char timerText[16] = "";
   static bool clockVisible = false;
+  static bool timerDisplayActive = false;
+  static bool timerNeedsRedraw = false;
+  static uint32_t lastTimerSeconds = UINT32_MAX;
+  static bool lastTimerInvert = false;
 
   auto enqueue = [&](NotificationKind kind, const char *text, bool event) {
     Notification *item = new (std::nothrow) Notification;
@@ -673,6 +797,11 @@ void updateDisplay() {
   }
 
   unsigned long now = millis();
+  if (countdownTimer.running && timerRemainingSeconds() == 0) completeTimer(now);
+  if (countdownTimer.completed && now - countdownTimer.completedAt >= 10000UL) {
+    countdownTimer = CountdownTimer{};
+  }
+
   unsigned long interval = static_cast<unsigned long>(settings.notificationInterval) * 1000UL;
   if (interval != scheduledInterval) {
     scheduledInterval = interval;
@@ -700,6 +829,60 @@ void updateDisplay() {
         if (pingFailed) enqueue(NotificationKind::Offline, "", false);
       }
     }
+  }
+
+  bool showTimer = countdownTimer.active && countdownTimer.visible;
+  if (showTimer) {
+    if (!timerDisplayActive) {
+      timerDisplayActive = true;
+      timerNeedsRedraw = active != nullptr;
+      display.setCharSpacing(1);
+      display.setInvert(false);
+      clockVisible = false;
+      lastTimerSeconds = UINT32_MAX;
+      lastTimerInvert = false;
+    }
+
+    uint32_t remaining = timerRemainingSeconds();
+    bool invert = countdownTimer.completed && ((now - countdownTimer.completedAt) / 500UL) % 2 == 0;
+    if (remaining != lastTimerSeconds || invert != lastTimerInvert) {
+      uint32_t hours = remaining / 3600UL;
+      uint32_t minutes = (remaining / 60UL) % 60UL;
+      uint32_t seconds = remaining % 60UL;
+      snprintf(timerText, sizeof(timerText), "%lu:%02lu:%02lu",
+               static_cast<unsigned long>(hours),
+               static_cast<unsigned long>(minutes),
+               static_cast<unsigned long>(seconds));
+      display.setInvert(invert);
+      display.displayText(timerText, PA_CENTER, 80, 0, PA_NO_EFFECT, PA_NO_EFFECT);
+      lastTimerSeconds = remaining;
+      lastTimerInvert = invert;
+    }
+    display.displayAnimate();
+    return;
+  }
+
+  if (timerDisplayActive) {
+    timerDisplayActive = false;
+    display.setInvert(false);
+    display.setCharSpacing(1);
+    display.displayClear();
+    clockVisible = false;
+    timerNeedsRedraw = active != nullptr;
+    frameStarted = now;
+  }
+
+  if (active && timerNeedsRedraw) {
+    if (active->kind == NotificationKind::Sensor) {
+      display.displayClear();
+      display.displayText(active->text, PA_CENTER, 30, SENSOR_NOTIFICATION_PAUSE, PA_SCROLL_LEFT, PA_SCROLL_LEFT);
+    } else if (active->kind == NotificationKind::Text) {
+      display.displayText(active->text, PA_LEFT, 30, 0, PA_SCROLL_LEFT, PA_SCROLL_LEFT);
+    } else {
+      const char *const *frames = active->kind == NotificationKind::Wifi ? WIFI_SIGNAL : OFFLINE_SIGNAL;
+      display.displayText(frames[warningFrame], PA_CENTER, 80, 0, PA_NO_EFFECT, PA_NO_EFFECT);
+    }
+    timerNeedsRedraw = false;
   }
 
   if (active) {
@@ -778,7 +961,7 @@ void setup() {
   }
   Wire.begin(sda, scl);
   lastSensorRead = millis() - SENSOR_INTERVAL;
-  new (&display) MD_Parola(MD_MAX72XX::FC16_HW, data, clk, cs, 4);
+  new (&display) MD_Parola(MD_MAX72XX::FC16_HW, data, clk, cs, 5);
   display.begin();
   display.setFont(eight_bit);
   display.addChar(0xC0, blankIcon);

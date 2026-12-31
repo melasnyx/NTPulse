@@ -27,6 +27,9 @@ Read LICENSE for details.
     button:disabled { opacity: .6; cursor: wait; }
     small { color: #bac6e4; }
     .suffixed { display: flex; align-items: center; gap: .4rem; }
+    .timer-fields, .timer-buttons { display: flex; align-items: center; gap: .5rem; }
+    .timer-fields input { min-width: 0; flex: 1; }
+    #timerStatus { margin-bottom: .5rem; }
     #passwordHint, #rebootHint { display: block; }
     #message { white-space: pre-wrap; }
     .error { color: #ffaaaa; }
@@ -65,6 +68,25 @@ Read LICENSE for details.
       <small>Enable sensor notifications, shown when the sensor is available. (Changes auto-save)</small>
     </fieldset>
     <fieldset>
+      <legend>Countdown timer</legend>
+      <label>Duration (h : mm : ss)</label>
+      <div class="timer-fields">
+        <input id="timerHours" type="number" min="0" max="9" step="1" value="0" aria-label="Hours">
+        <span>:</span>
+        <input id="timerMinutes" type="number" min="0" max="59" step="1" value="0" aria-label="Minutes">
+        <span>:</span>
+        <input id="timerSeconds" type="number" min="0" max="59" step="1" value="0" aria-label="Seconds">
+      </div>
+      <small>Set hours from 0 to 9, and minutes and seconds from 0 to 59.</small>
+      <p id="timerStatus" role="status" aria-live="polite">No active timer.</p>
+      <div class="timer-buttons">
+        <button id="timerStart" type="button" disabled>Start timer</button>
+        <button id="timerPause" type="button" disabled>Pause</button>
+      </div>
+      <button id="timerVisibility" type="button" disabled>Hide timer</button>
+      <small>The countdown continues while hidden; the clock and notifications resume on the display.</small>
+    </fieldset>
+    <fieldset>
       <legend>Wi-Fi settings</legend>
       <label for="ssid">Network name (SSID)</label>
       <input id="ssid" name="ssid" maxlength="32" required autocomplete="off">
@@ -92,12 +114,69 @@ Read LICENSE for details.
     const field = id => document.getElementById(id);
     const checkboxes = ["flipDisplay", "twelveHourToggle", "colonBlinkEnabled", "showTemperature", "showHumidity",  "clearPassword"];
     let wifiConnected = false;
+    let timerState = null;
+    let timerActionPending = false;
+    let timerRevision = 0;
     let loadedNotificationInterval = 30;
     let notificationIntervalChanged = false;
 
     function showMessage(text, error = false) {
       message.textContent = text;
       message.classList.toggle("error", error);
+    }
+
+    function renderTimerState(state) {
+      timerState = state;
+      const hours = Math.floor(state.remainingSeconds / 3600);
+      const minutes = Math.floor(state.remainingSeconds / 60) % 60;
+      const seconds = state.remainingSeconds % 60;
+      const time = `${hours}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
+      if (!state.active) field("timerStatus").textContent = "No active timer.";
+      else if (state.completed) field("timerStatus").textContent = "Finished — flashing 0:00:00.";
+      else if (state.paused) field("timerStatus").textContent = `Paused at ${time}.`;
+      else field("timerStatus").textContent = `Running: ${time}`;
+      field("timerStart").textContent = state.active ? "Stop timer" : "Start timer";
+      field("timerStart").disabled = timerActionPending;
+      field("timerPause").textContent = state.paused ? "Resume" : "Pause";
+      field("timerPause").disabled = timerActionPending || (!state.running && !state.paused);
+      field("timerVisibility").disabled = timerActionPending || !state.active;
+      field("timerVisibility").textContent = state.visible ? "Hide timer" : "Show timer";
+    }
+
+    async function refreshTimer(reportError) {
+      if (timerActionPending) return;
+      const revision = timerRevision;
+      try {
+        const response = await fetch("/api/timer", { cache: "no-store" });
+        if (!response.ok) throw new Error(await response.text());
+        const state = await response.json();
+        if (revision === timerRevision) renderTimerState(state);
+      } catch (error) {
+        if (reportError && revision === timerRevision) showMessage(`Could not load timer: ${error.message}`, true);
+      }
+    }
+
+    async function sendTimerAction(action) {
+      if (timerActionPending) return;
+      timerActionPending = true;
+      ++timerRevision;
+      if (timerState) renderTimerState(timerState);
+      const data = new URLSearchParams({ action });
+      if (action === "start") {
+        data.set("hours", field("timerHours").value);
+        data.set("minutes", field("timerMinutes").value);
+        data.set("seconds", field("timerSeconds").value);
+      }
+      try {
+        const response = await fetch("/api/timer", { method: "POST", body: data });
+        if (!response.ok) throw new Error(await response.text());
+        renderTimerState(await response.json());
+      } catch (error) {
+        showMessage(`Could not update timer: ${error.message}`, true);
+      } finally {
+        timerActionPending = false;
+        if (timerState) renderTimerState(timerState);
+      }
     }
 
     field("brightness").addEventListener("input", () => {
@@ -216,7 +295,16 @@ Read LICENSE for details.
         resetWifi.disabled = false;
       }
     });
+    field("timerStart").addEventListener("click", () => {
+      sendTimerAction(timerState && timerState.active ? "reset" : "start");
+    });
+    field("timerPause").addEventListener("click", () => {
+      sendTimerAction(timerState && timerState.paused ? "resume" : "pause");
+    });
+    field("timerVisibility").addEventListener("click", () => sendTimerAction("toggle"));
     load();
+    refreshTimer(true);
+    setInterval(() => refreshTimer(false), 1000);
   </script>
 </body>
 </html>
