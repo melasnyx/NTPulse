@@ -30,6 +30,7 @@ Read LICENSE for details.
     .timer-fields, .timer-buttons { display: flex; align-items: center; gap: .5rem; }
     .timer-fields input { min-width: 0; flex: 1; }
     #timerStatus { margin-bottom: .5rem; }
+    #timerVisibility { margin-top: .75rem; }
     #passwordHint, #rebootHint { display: block; }
     #message { white-space: pre-wrap; }
     .error { color: #ffaaaa; }
@@ -123,6 +124,13 @@ Read LICENSE for details.
     function showMessage(text, error = false) {
       message.textContent = text;
       message.classList.toggle("error", error);
+    }
+
+    for (const id of ["timerHours", "timerMinutes", "timerSeconds"]) {
+      const input = field(id);
+      input.addEventListener("input", () => {
+        if (input.valueAsNumber > Number(input.max)) input.value = input.max;
+      });
     }
 
     function renderTimerState(state) {
