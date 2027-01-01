@@ -16,6 +16,7 @@ Default ESP32-C3 Supermini GPIO assignments:
 | MAX7219 | DIN | 6 |
 | SHT31-D | SDA | 3 |
 | SHT31-D | SCL | 4 |
+| Low-power exit button | GPIO 0 to GND when pressed | 0 |
 
 
 Default ESP32-S3 Supermini GPIO assignments:
@@ -27,6 +28,7 @@ Default ESP32-S3 Supermini GPIO assignments:
 | MAX7219 | DIN | 3 |
 | SHT31-D | SDA | 4 |
 | SHT31-D | SCL | 5 |
+| Low-power exit button | GPIO 0 to GND when pressed | 0 |
 
 Previously saved pin assignments in the `pins` preferences namespace take
 precedence over these defaults. The sensor is detected at I2C address `0x44`
@@ -87,6 +89,21 @@ clock and notifications without stopping the countdown. The timer can be paused
 or resumed; Stop timer stops and resets it. At zero, `0:00:00` flashes in inverted display for 10 seconds
 before the normal display resumes. Timer state is temporary and is cleared on
 restart.
+
+## Low-power mode
+
+Connect a normally open button between GPIO 0 and GND; the firmware enables
+the internal pull-up. GPIO 0 must not be assigned to the display or sensor.
+From the settings page, select **Enter low-power mode**. Wi-Fi, sensor polling,
+notifications, and colon blinking stop, and any countdown is cancelled. The
+ESP32 enters light sleep between minute-boundary updates; the MAX7219 stays
+powered and displays the time using the ESP32's internal RTC. If the time has
+not yet been synchronized, `--:--` is displayed. The RTC can drift while
+offline, and display power consumption is unchanged.
+
+Press the GPIO 0 button to resume normal mode and reconnect Wi-Fi. The web
+interface is unavailable until reconnection. Avoid holding GPIO 0 during reset
+or power-on because it is a boot strapping pin on supported boards.
 
 
 

@@ -5,6 +5,8 @@ License: GNU AGPL v3.0.
 Check LICENSE for details.
 */
 
+// Library includes provide Arduino support, networking, storage, JSON,
+// display control, I2C, time, and ping functionality.
 #include <Arduino.h>
 #include <WiFi.h>
 #include <LittleFS.h>
@@ -19,12 +21,17 @@ Check LICENSE for details.
 #include <Wire.h>
 #include <time.h>
 #include <new>
+#include <atomic>
+#include <sys/time.h>
+#include <driver/gpio.h>
+#include <esp_sleep.h>
+#include <esp_sntp.h>
 #include <ping/ping_sock.h>
 #include "tzones.h"
 #include "ntpservers.h"
 #include "eight_bit.h"
 
-
+// Board-specific defaults and application-wide limits/timing constants.
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
 constexpr int DEFAULT_CLK = 7, DEFAULT_CS = 5, DEFAULT_DATA = 6;
 constexpr int DEFAULT_SDA = 3, DEFAULT_SCL = 4;
@@ -50,7 +57,9 @@ constexpr unsigned long WIFI_FRAME_DURATION = 300;
 constexpr char PING_TARGET[] = "1.1.1.1";
 constexpr unsigned long PING_INTERVAL = 10000;
 constexpr unsigned long OFFLINE_FRAME_DURATION = 500;
+constexpr gpio_num_t LOW_POWER_BUTTON = GPIO_NUM_0;
 
+// Persistent user settings loaded from and saved to LittleFS.
 struct Settings {
   String ssid;
   String password;
@@ -67,6 +76,7 @@ struct Settings {
   bool showHumidity = true;
 };
 
+// Runtime state for the countdown timer shown on the LED display.
 struct CountdownTimer {
   uint32_t remainingSeconds = 0;
   uint32_t deadline = 0;
@@ -78,6 +88,7 @@ struct CountdownTimer {
   bool completed = false;
 };
 
+// Shared application objects and mutable runtime state.
 Settings settings;
 CountdownTimer countdownTimer;
 AsyncWebServer server(80);
@@ -100,7 +111,15 @@ unsigned long lastSensorRead = 0;
 unsigned long lastWifiAttempt = 0;
 unsigned long restartAt = 0;
 bool restartPending = false;
+bool lowPowerMode = false;
+bool lowPowerButtonAvailable = false;
+bool restoreAccessPoint = false;
+bool networkWasConnected = false;
+std::atomic<bool> lowPowerRequested(false);
+std::atomic<unsigned long> lowPowerRequestedAt(0);
 
+// Input validation keeps configuration values and API requests within
+// the ranges accepted by the time, network, and display subsystems.
 bool validTimezone(const String &zone) {
   for (size_t i = 0; i < TZ_MAPPINGS_COUNT; ++i) {
     if (zone == tz_mappings[i].iana) return true;
@@ -148,6 +167,8 @@ bool parseTimerPart(const String &value, uint8_t maximum, uint8_t &part) {
   return true;
 }
 
+// Timer helpers calculate the current remaining time and report timer
+// state to the web interface.
 uint32_t timerRemainingSeconds() {
   if (!countdownTimer.running) return countdownTimer.remainingSeconds;
   int32_t milliseconds = static_cast<int32_t>(countdownTimer.deadline - millis());
@@ -176,6 +197,8 @@ void sendTimerStatus(AsyncWebServerRequest *request) {
   request->send(200, "application/json", output);
 }
 
+// Configuration loading reads JSON settings and validates fields, using
+// safe defaults when a value is missing, malformed, or unsupported.
 bool loadSettings() {
   if (!LittleFS.exists("/config.json") && LittleFS.exists("/config.bak")) {
     if (!LittleFS.rename("/config.bak", "/config.json")) {
@@ -238,6 +261,8 @@ bool loadSettings() {
   return true;
 }
 
+// Configuration saving writes through a temporary file and rotates the
+// previous file into a backup before replacing the active configuration.
 bool saveSettings(const Settings &next) {
   JsonDocument doc;
   doc["ssid"] = next.ssid;
@@ -289,6 +314,8 @@ bool saveSettings(const Settings &next) {
   return true;
 }
 
+// Sensor helpers implement SHT31 CRC validation and convert raw readings
+// into temperature and relative humidity, with two supported I2C addresses.
 uint8_t sensorCrc(const uint8_t *data, size_t length) {
   uint8_t crc = 0xff;
   for (size_t i = 0; i < length; ++i) {
@@ -337,6 +364,8 @@ void updateSensor() {
   sensorAvailable = available;
 }
 
+// Wi-Fi setup starts AP mode for first-time configuration or AP+STA mode
+// when saved credentials are available.
 void startAccessPoint() {
   WiFi.mode(settings.ssid.isEmpty() ? WIFI_AP : WIFI_AP_STA);
   if (!WiFi.softAP(AP_SSID, AP_PASSWORD)) {
@@ -349,13 +378,14 @@ void startAccessPoint() {
   Serial.println(WiFi.softAPIP());
 }
 
+// Time setup assigns NTP servers and the selected POSIX timezone.
 void startTime() {
   configTime(0, 0, settings.ntpServer1.c_str(), settings.ntpServer2.c_str());
   setenv("TZ", getPosix(settings.timeZone.c_str()), 1);
   tzset();
 }
 
-// The ping callbacks run in the ping task, so they only record the result.
+// Ping callbacks run in the ping task, so they only update shared state.
 void onPingSuccess(esp_ping_handle_t, void *) {
   if (pingFailed) Serial.printf("[PING] %s is responding again\n", PING_TARGET);
   pingFailed = false;
@@ -367,6 +397,8 @@ void onPingTimeout(esp_ping_handle_t, void *) {
   pingFailed = true;
 }
 
+// Ping setup creates an indefinite session that monitors 1.1.1.1 and
+// exposes reachability failures to the display warning state.
 void startPing() {
   pingFailed = false;
   if (pingSession) return;
@@ -387,10 +419,11 @@ void startPing() {
   }
 }
 
+// Network handling detects connection changes and coordinates NTP, mDNS,
+// ping, setup AP fallback, DNS, and retry behavior.
 void updateNetwork() {
-  static bool wasConnected = false;
   bool connected = WiFi.status() == WL_CONNECTED;
-  if (connected && !wasConnected) {
+  if (connected && !networkWasConnected) {
     Serial.print(F("[WIFI] Connected: "));
     Serial.println(WiFi.localIP());
     strlcpy(ipText, WiFi.localIP().toString().c_str(), sizeof(ipText));
@@ -401,13 +434,13 @@ void updateNetwork() {
     mdnsRunning = MDNS.begin(settings.hostname.c_str());
     if (mdnsRunning) MDNS.addService("http", "tcp", 80);
     else Serial.println(F("[WIFI] mDNS failed to start"));
-  } else if (!connected && wasConnected) {
+  } else if (!connected && networkWasConnected) {
     Serial.println(F("[WIFI] Disconnected"));
     if (mdnsRunning) MDNS.end();
     mdnsRunning = false;
     lastWifiAttempt = millis() - WIFI_RETRY;
   }
-  wasConnected = connected;
+  networkWasConnected = connected;
   if (!connected && !settings.ssid.isEmpty()) {
     if (!apMode && millis() - lastWifiAttempt >= WIFI_TIMEOUT) startAccessPoint();
     if (apMode && millis() - lastWifiAttempt >= WIFI_RETRY) {
@@ -419,6 +452,7 @@ void updateNetwork() {
   if (apMode) dnsServer.processNextRequest();
 }
 
+// Diagnostic helper scans and prints nearby Wi-Fi networks over Serial.
 void printNearbyAccessPoints() {
   Serial.println(F("[WIFI] Scanning nearby access points"));
   int16_t networkCount = WiFi.scanNetworks();
@@ -446,7 +480,10 @@ void printNearbyAccessPoints() {
   WiFi.scanDelete();
 }
 
+// Web server setup registers routes for the UI and JSON/form APIs, including
+// configuration, live timer control, settings updates, and Wi-Fi reset.
 void setupWebServer() {
+  // Serve the static configuration page from LittleFS.
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request) {
     if (!fsReady || !LittleFS.exists("/index.html")) {
       request->send(500, "text/plain", "Missing index.html; upload the LittleFS data directory.");
@@ -456,6 +493,7 @@ void setupWebServer() {
     response->addHeader("Cache-Control", "no-store");
     request->send(response);
   });
+  // Return the current configuration and available timezone/NTP choices.
   server.on("/api/config", HTTP_GET, [](AsyncWebServerRequest *request) {
     if (!fsReady || !configReadable) {
       request->send(500, "text/plain", "Cannot read configuration; check serial output.");
@@ -484,6 +522,7 @@ void setupWebServer() {
     serializeJson(doc, output);
     request->send(200, "application/json", output);
   });
+  // Timer status and actions let the web UI control the countdown.
   server.on("/api/timer", HTTP_GET, [](AsyncWebServerRequest *request) {
     sendTimerStatus(request);
   });
@@ -552,6 +591,24 @@ void setupWebServer() {
 
     sendTimerStatus(request);
   });
+  server.on("/api/low-power", HTTP_POST, [](AsyncWebServerRequest *request) {
+    if (!lowPowerButtonAvailable) {
+      request->send(409, "text/plain", "GPIO 0 is used by the display or sensor.");
+      return;
+    }
+    if (digitalRead(LOW_POWER_BUTTON) == LOW) {
+      request->send(409, "text/plain", "Release the GPIO 0 button before entering low-power mode.");
+      return;
+    }
+    if (restartPending || lowPowerRequested.load()) {
+      request->send(409, "text/plain", "A restart or low-power request is already pending.");
+      return;
+    }
+    request->send(200, "text/plain", "Entering low-power mode. Press the GPIO 0 button to return.");
+    lowPowerRequestedAt.store(millis());
+    lowPowerRequested.store(true);
+  });
+  // Live display/app settings can be changed without reconnecting Wi-Fi.
   server.on("/api/apply", HTTP_POST, [](AsyncWebServerRequest *request) {
     if (!fsReady || !configReadable) {
       request->send(500, "text/plain", "Configuration unavailable; check serial output.");
@@ -629,6 +686,8 @@ void setupWebServer() {
     }
     request->send(200, "text/plain", "Settings applied");
   });
+  // Full settings saves update Wi-Fi, timezone, NTP, and display options,
+  // then request a delayed reboot so the new credentials take effect.
   server.on("/save", HTTP_POST, [](AsyncWebServerRequest *request) {
     if (!fsReady || !configReadable) {
       request->send(500, "text/plain", "Configuration unavailable; check serial output.");
@@ -688,6 +747,7 @@ void setupWebServer() {
     restartAt = millis();
     restartPending = true;
   });
+  // Clearing credentials resets the device into setup AP mode after reboot.
   server.on("/reset-wifi", HTTP_POST, [](AsyncWebServerRequest *request) {
     if (!fsReady || !configReadable) {
       request->send(500, "text/plain", "Configuration unavailable; check serial output.");
@@ -717,6 +777,9 @@ void setupWebServer() {
   server.begin();
 }
 
+// Display update owns the LED clock, timer, and queued notification state.
+// It runs from loop() and uses MD_Parola animation callbacks for nonblocking
+// scrolling and warning frames.
 void updateDisplay() {
   enum class NotificationKind { Text, Sensor, Wifi, Offline };
   struct Notification {
@@ -724,6 +787,7 @@ void updateDisplay() {
     char text[48];
     Notification *next;
   };
+  // Wi-Fi and offline icons provide animated display warning frames.
   static const char *const WIFI_SIGNAL[] = {
     "\xC1", "\xC2", "\xC3", "\xC1",
     "\xC0", "\xC1", "\xC0", "\xC1", "\xC0", "\xC1", "\xC0", "\xC1", "\xC0", "\xC1"
@@ -731,6 +795,8 @@ void updateDisplay() {
   static const char *const OFFLINE_SIGNAL[] = {
     "\xC7", "\xC0", "\xC7", "\xC0", "\xC7", "\xC0", "\xC7", "\xC0", "\xC7", "\xC0"
   };
+  // Separate regular and event queues keep IP messages ahead of climate
+  // notifications and periodic Wi-Fi warnings.
   static Notification *head = nullptr;
   static Notification *tail = nullptr;
   static Notification *eventHead = nullptr;
@@ -749,7 +815,9 @@ void updateDisplay() {
   static bool timerNeedsRedraw = false;
   static uint32_t lastTimerSeconds = UINT32_MAX;
   static bool lastTimerInvert = false;
+  static bool wasLowPower = false;
 
+  // Queue a notification once, then place it in a normal or priority queue.
   auto enqueue = [&](NotificationKind kind, const char *text, bool event) {
     Notification *item = new (std::nothrow) Notification;
     if (!item) {
@@ -767,10 +835,11 @@ void updateDisplay() {
     return true;
   };
 
+  // Format the local clock or an AP-mode flashing placeholder.
   auto showClock = [&]() {
     char text[sizeof(clockText)];
     time_t now = time(nullptr);
-    if (apMode && (millis() / AP_CLOCK_FLASH_INTERVAL) % 2 != 0) {
+    if (!lowPowerMode && apMode && (millis() / AP_CLOCK_FLASH_INTERVAL) % 2 != 0) {
       strlcpy(text, " ", sizeof(text));
     } else if (now < 1577836800) {
       strlcpy(text, "--:--", sizeof(text));
@@ -782,26 +851,62 @@ void updateDisplay() {
         hour %= 12;
         if (hour == 0) hour = 12;
       }
-      char colon = settings.colonBlinkEnabled && (local.tm_sec % 2) ? ' ' : ':';
+      char colon = !lowPowerMode && settings.colonBlinkEnabled && (local.tm_sec % 2) ? ' ' : ':';
       snprintf(text, sizeof(text), "%02d%c%02d", hour, colon, local.tm_min);
     }
     if (!clockVisible || strcmp(text, clockText) != 0) {
       strlcpy(clockText, text, sizeof(clockText));
-      display.displayText(clockText, PA_CENTER, 80, 0, PA_NO_EFFECT, PA_NO_EFFECT);
+      display.displayText(clockText, PA_CENTER, lowPowerMode ? 0 : 80, 0, PA_NO_EFFECT, PA_NO_EFFECT);
       clockVisible = true;
     }
   };
 
+  if (lowPowerMode) {
+    if (!wasLowPower) {
+      delete active;
+      active = nullptr;
+      while (head) {
+        Notification *next = head->next;
+        delete head;
+        head = next;
+      }
+      while (eventHead) {
+        Notification *next = eventHead->next;
+        delete eventHead;
+        eventHead = next;
+      }
+      tail = eventTail = nullptr;
+      ipNotificationPending = false;
+      timerDisplayActive = timerNeedsRedraw = false;
+      display.setInvert(false);
+      display.setCharSpacing(1);
+      clockVisible = false;
+      wasLowPower = true;
+    }
+    showClock();
+    while (!display.displayAnimate()) {}
+    return;
+  }
+  if (wasLowPower) {
+    wasLowPower = false;
+    lastRound = millis();
+    clockVisible = false;
+  }
+
+  // Show a newly assigned IP address once as a priority event.
   if (ipNotificationPending && enqueue(NotificationKind::Text, ipText, true)) {
     ipNotificationPending = false;
   }
 
+  // Advance timer completion and automatically clear an expired timer.
   unsigned long now = millis();
   if (countdownTimer.running && timerRemainingSeconds() == 0) completeTimer(now);
   if (countdownTimer.completed && now - countdownTimer.completedAt >= 10000UL) {
     countdownTimer = CountdownTimer{};
   }
 
+  // Periodic scheduler queues temperature, humidity, weak-Wi-Fi, and
+  // offline notifications at the configured interval.
   unsigned long interval = static_cast<unsigned long>(settings.notificationInterval) * 1000UL;
   if (interval != scheduledInterval) {
     scheduledInterval = interval;
@@ -831,6 +936,7 @@ void updateDisplay() {
     }
   }
 
+  // Timer display takes priority over clock and notification output.
   bool showTimer = countdownTimer.active && countdownTimer.visible;
   if (showTimer) {
     if (!timerDisplayActive) {
@@ -872,6 +978,7 @@ void updateDisplay() {
     frameStarted = now;
   }
 
+  // Redraw the active notification after a timer or mode transition.
   if (active && timerNeedsRedraw) {
     if (active->kind == NotificationKind::Sensor) {
       display.displayClear();
@@ -885,6 +992,7 @@ void updateDisplay() {
     timerNeedsRedraw = false;
   }
 
+  // Animate the current notification and advance it when it finishes.
   if (active) {
     if (active->kind == NotificationKind::Text || active->kind == NotificationKind::Sensor) {
       if (display.displayAnimate()) {
@@ -910,6 +1018,7 @@ void updateDisplay() {
     }
   }
 
+  // Dequeue the next priority/normal notification, or return to clock mode.
   if (!active && (eventHead || head)) {
     if (eventHead) {
       active = eventHead;
@@ -939,6 +1048,8 @@ void updateDisplay() {
   if (!active) display.displayAnimate();
 }
 
+// Arduino setup initializes serial, storage, settings, GPIO/I2C pins,
+// Wi-Fi, sensor timing, and the LED display/web server once at boot.
 void setup() {
   Serial.begin(115200);
   delay(300);
@@ -959,6 +1070,11 @@ void setup() {
     clk = DEFAULT_CLK; cs = DEFAULT_CS; data = DEFAULT_DATA;
     sda = DEFAULT_SDA; scl = DEFAULT_SCL;
   }
+  lowPowerButtonAvailable = clk != LOW_POWER_BUTTON && cs != LOW_POWER_BUTTON &&
+                            data != LOW_POWER_BUTTON && sda != LOW_POWER_BUTTON &&
+                            scl != LOW_POWER_BUTTON;
+  if (lowPowerButtonAvailable) pinMode(LOW_POWER_BUTTON, INPUT_PULLUP);
+  else Serial.println(F("[POWER] GPIO 0 is in use; low-power mode is unavailable"));
   Wire.begin(sda, scl);
   lastSensorRead = millis() - SENSOR_INTERVAL;
   new (&display) MD_Parola(MD_MAX72XX::FC16_HW, data, clk, cs, 5);
@@ -971,6 +1087,8 @@ void setup() {
   display.setZoneEffect(0, settings.flipDisplay, PA_FLIP_UD);
   display.setZoneEffect(0, settings.flipDisplay, PA_FLIP_LR);
 
+  setenv("TZ", getPosix(settings.timeZone.c_str()), 1);
+  tzset();
   WiFi.persistent(false);
   WiFi.setSleep(false);
   WiFi.mode(WIFI_STA);
@@ -985,8 +1103,104 @@ void setup() {
   setupWebServer();
 }
 
+void resumeNormalMode() {
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+  esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+  gpio_wakeup_disable(LOW_POWER_BUTTON);
+  lowPowerMode = false;
+  networkWasConnected = false;
+  if (!WiFi.mode(WIFI_STA)) {
+    Serial.println(F("[POWER] Cannot restart Wi-Fi"));
+    return;
+  }
+  if (restoreAccessPoint || settings.ssid.isEmpty()) {
+    startAccessPoint();
+  }
+  if (!settings.ssid.isEmpty()) {
+    WiFi.setHostname(settings.hostname.c_str());
+    WiFi.begin(settings.ssid.c_str(), settings.password.c_str());
+    lastWifiAttempt = millis();
+  }
+  lastSensorRead = millis() - SENSOR_INTERVAL;
+  Serial.println(F("[POWER] Normal mode resumed"));
+}
+
+void enterLowPowerMode() {
+  if (digitalRead(LOW_POWER_BUTTON) == LOW) {
+    Serial.println(F("[POWER] Button pressed; low-power request cancelled"));
+    return;
+  }
+  esp_err_t error = gpio_wakeup_enable(LOW_POWER_BUTTON, GPIO_INTR_LOW_LEVEL);
+  if (error == ESP_OK) error = esp_sleep_enable_gpio_wakeup();
+  if (error != ESP_OK) {
+    Serial.printf("[POWER] Cannot enable GPIO wakeup: %s\n", esp_err_to_name(error));
+    gpio_wakeup_disable(LOW_POWER_BUTTON);
+    return;
+  }
+  if (pingSession) {
+    esp_ping_stop(pingSession);
+    esp_ping_delete_session(pingSession);
+    pingSession = nullptr;
+  }
+  if (mdnsRunning) MDNS.end();
+  mdnsRunning = false;
+  restoreAccessPoint = apMode;
+  if (apMode) dnsServer.stop();
+  apMode = false;
+  if (esp_sntp_enabled()) esp_sntp_stop();
+  if (!WiFi.mode(WIFI_OFF)) {
+    Serial.println(F("[POWER] Cannot turn Wi-Fi off"));
+    resumeNormalMode();
+    return;
+  }
+  networkWasConnected = false;
+  countdownTimer = CountdownTimer{};
+  lowPowerMode = true;
+  Serial.println(F("[POWER] Low-power mode; press GPIO 0 to exit"));
+}
+
+void sleepUntilNextMinute() {
+  if (digitalRead(LOW_POWER_BUTTON) == LOW) {
+    resumeNormalMode();
+    return;
+  }
+  struct timeval now;
+  gettimeofday(&now, nullptr);
+  uint64_t delayUs = (60 - now.tv_sec % 60) * 1000000ULL - now.tv_usec;
+  if (delayUs < 20000) {
+    delay((delayUs + 999) / 1000 + 1);
+    return;
+  }
+  esp_err_t error = esp_sleep_enable_timer_wakeup(delayUs);
+  if (error == ESP_OK) {
+    error = esp_light_sleep_start();
+  }
+  if (error == ESP_ERR_SLEEP_TOO_SHORT_SLEEP_DURATION) {
+    delay(20);
+  } else if (error != ESP_OK && digitalRead(LOW_POWER_BUTTON) == LOW) {
+    resumeNormalMode();
+  } else if (error != ESP_OK) {
+    Serial.printf("[POWER] Light sleep failed: %s\n", esp_err_to_name(error));
+    resumeNormalMode();
+  } else if (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_GPIO ||
+             digitalRead(LOW_POWER_BUTTON) == LOW) {
+    resumeNormalMode();
+  }
+}
+
+// Arduino loop handles delayed restart, network state, sensor polling,
+// display updates, and a short cooperative delay.
 void loop() {
   if (restartPending && millis() - restartAt >= 1500) ESP.restart();
+  if (lowPowerRequested.load() && millis() - lowPowerRequestedAt.load() >= 1500) {
+    lowPowerRequested.store(false);
+    enterLowPowerMode();
+  }
+  if (lowPowerMode) {
+    updateDisplay();
+    sleepUntilNextMinute();
+    return;
+  }
   updateNetwork();
   updateSensor();
   updateDisplay();
