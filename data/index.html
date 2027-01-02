@@ -69,6 +69,18 @@ Read LICENSE for details.
       <small>Enable sensor notifications, shown when the sensor is available. (Changes auto-save)</small>
     </fieldset>
     <fieldset>
+      <legend>Alarm</legend>
+      <label for="alarmTime">Alarm time (local time)</label>
+      <input id="alarmTime" type="time">
+      <label><input id="alarmDaily" type="checkbox"> Repeat daily</label>
+      <p id="alarmStatus" role="status" aria-live="polite">Loading alarm...</p>
+      <div class="timer-buttons">
+        <button id="alarmSet" type="button" disabled>Set alarm</button>
+        <button id="alarmCancel" type="button" disabled>Cancel alarm</button>
+      </div>
+      <small>The clock flashes for 10 seconds at the selected time. Changes take effect when you set the alarm.</small>
+    </fieldset>
+    <fieldset>
       <legend>Countdown timer</legend>
       <label>Duration (h : mm : ss)</label>
       <div class="timer-fields">
@@ -118,6 +130,11 @@ Read LICENSE for details.
     let timerState = null;
     let timerActionPending = false;
     let timerRevision = 0;
+    let alarmState = null;
+    let alarmActionPending = false;
+    let alarmRevision = 0;
+    let alarmTimeEdited = false;
+    let alarmDailyEdited = false;
     let loadedNotificationInterval = 30;
     let notificationIntervalChanged = false;
 
@@ -184,6 +201,63 @@ Read LICENSE for details.
       } finally {
         timerActionPending = false;
         if (timerState) renderTimerState(timerState);
+      }
+    }
+
+    function renderAlarmState(state) {
+      alarmState = state;
+      if (!alarmTimeEdited && state.active) field("alarmTime").value = state.time;
+      if (!alarmDailyEdited) field("alarmDaily").checked = !!state.daily;
+      if (state.writeFailed) field("alarmStatus").textContent = "Could not save alarm state; will retry when the time matches.";
+      else if (state.ringing) field("alarmStatus").textContent = "Alarm active — clock is flashing.";
+      else if (state.active) field("alarmStatus").textContent = `Alarm set for ${state.time} local time${state.daily ? " daily" : ""}.`;
+      else field("alarmStatus").textContent = "No alarm set.";
+      field("alarmSet").disabled = alarmActionPending;
+      field("alarmCancel").disabled = alarmActionPending || (!state.active && !state.ringing);
+      field("alarmTime").disabled = alarmActionPending;
+      field("alarmDaily").disabled = alarmActionPending;
+    }
+
+    async function refreshAlarm(reportError) {
+      if (alarmActionPending) return;
+      const revision = alarmRevision;
+      try {
+        const response = await fetch("/api/alarm", { cache: "no-store" });
+        if (!response.ok) throw new Error(await response.text());
+        const state = await response.json();
+        if (revision === alarmRevision) renderAlarmState(state);
+      } catch (error) {
+        if (reportError && revision === alarmRevision) showMessage(`Could not load alarm: ${error.message}`, true);
+      }
+    }
+
+    async function sendAlarmAction(action) {
+      if (alarmActionPending) return;
+      if (action === "set" && !/^\d{2}:\d{2}$/.test(field("alarmTime").value)) {
+        showMessage("Choose an alarm time.", true);
+        return;
+      }
+      alarmActionPending = true;
+      ++alarmRevision;
+      if (alarmState) renderAlarmState(alarmState);
+      const data = new URLSearchParams({ action });
+      if (action === "set") {
+        data.set("time", field("alarmTime").value);
+        data.set("daily", String(field("alarmDaily").checked));
+      }
+      try {
+        const response = await fetch("/api/alarm", { method: "POST", body: data });
+        if (!response.ok) throw new Error(await response.text());
+        const state = await response.json();
+        alarmTimeEdited = false;
+        alarmDailyEdited = false;
+        renderAlarmState(state);
+        showMessage("");
+      } catch (error) {
+        showMessage(`Could not update alarm: ${error.message}`, true);
+      } finally {
+        alarmActionPending = false;
+        if (alarmState) renderAlarmState(alarmState);
       }
     }
 
@@ -310,9 +384,15 @@ Read LICENSE for details.
       sendTimerAction(timerState && timerState.paused ? "resume" : "pause");
     });
     field("timerVisibility").addEventListener("click", () => sendTimerAction("toggle"));
+    field("alarmTime").addEventListener("input", () => { alarmTimeEdited = true; });
+    field("alarmDaily").addEventListener("change", () => { alarmDailyEdited = true; });
+    field("alarmSet").addEventListener("click", () => sendAlarmAction("set"));
+    field("alarmCancel").addEventListener("click", () => sendAlarmAction("cancel"));
     load();
     refreshTimer(true);
+    refreshAlarm(true);
     setInterval(() => refreshTimer(false), 1000);
+    setInterval(() => refreshAlarm(false), 1000);
   </script>
 </body>
 </html>

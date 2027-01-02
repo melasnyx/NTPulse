@@ -25,6 +25,7 @@ Check LICENSE for details.
 #include "tzones.h"
 #include "ntpservers.h"
 #include "eight_bit.h"
+#include "alarm_schedule.h"
 
 // Board-specific defaults and application-wide limits/timing constants.
 #if defined(CONFIG_IDF_TARGET_ESP32C3)
@@ -52,6 +53,8 @@ constexpr unsigned long WIFI_FRAME_DURATION = 300;
 constexpr char PING_TARGET[] = "1.1.1.1";
 constexpr unsigned long PING_INTERVAL = 10000;
 constexpr unsigned long OFFLINE_FRAME_DURATION = 500;
+constexpr unsigned long ALARM_DURATION = 10000;
+constexpr unsigned long ALARM_CHECK_INTERVAL = 1000;
 
 // Persistent user settings loaded from and saved to LittleFS.
 struct Settings {
@@ -82,9 +85,22 @@ struct CountdownTimer {
   bool completed = false;
 };
 
+struct Alarm {
+  int32_t minuteOfDay = -1;
+  uint32_t lastFiredDay = 0;
+  uint32_t startedAt = 0;
+  bool daily = false;
+  bool ringing = false;
+  bool writeFailed = false;
+};
+
 // Shared application objects and mutable runtime state.
 Settings settings;
 CountdownTimer countdownTimer;
+Alarm alarmState;
+Preferences alarmStorage;
+SemaphoreHandle_t alarmMutex = nullptr;
+bool alarmReady = false;
 AsyncWebServer server(80);
 DNSServer dnsServer;
 MD_Parola display(MD_MAX72XX::FC16_HW, DEFAULT_DATA, DEFAULT_CLK, DEFAULT_CS, 5);
@@ -183,6 +199,109 @@ void sendTimerStatus(AsyncWebServerRequest *request) {
   String output;
   serializeJson(doc, output);
   request->send(200, "application/json", output);
+}
+
+void setupAlarm() {
+  alarmMutex = xSemaphoreCreateMutex();
+  if (!alarmMutex || !alarmStorage.begin("alarm", false)) {
+    Serial.println(F("[ALARM] Cannot initialize alarm storage"));
+    return;
+  }
+  if (alarmStorage.isKey("schedule")) {
+    if (alarmStorage.getType("schedule") != PT_U64) {
+      Serial.println(F("[ALARM] Invalid saved alarm type"));
+      return;
+    }
+    uint64_t saved = alarmStorage.getULong64("schedule");
+    if (!validAlarmSchedule(saved)) {
+      Serial.println(F("[ALARM] Invalid saved alarm schedule"));
+      return;
+    }
+    alarmState.minuteOfDay = alarmScheduleMinute(saved);
+    alarmState.daily = alarmScheduleDaily(saved);
+    alarmState.lastFiredDay = static_cast<uint32_t>(alarmScheduleLastDay(saved));
+  } else if (alarmStorage.isKey("minute")) {
+    if (alarmStorage.getType("minute") != PT_I32) {
+      Serial.println(F("[ALARM] Invalid saved alarm type"));
+      return;
+    }
+    alarmState.minuteOfDay = alarmStorage.getInt("minute", -1);
+    if (alarmState.minuteOfDay < -1 || alarmState.minuteOfDay >= 24 * 60) {
+      Serial.println(F("[ALARM] Invalid saved alarm time"));
+      return;
+    }
+  }
+  alarmReady = true;
+}
+
+void sendAlarmStatus(AsyncWebServerRequest *request) {
+  if (!alarmReady) {
+    request->send(503, "text/plain", "Alarm storage unavailable; check serial output.");
+    return;
+  }
+  xSemaphoreTake(alarmMutex, portMAX_DELAY);
+  Alarm current = alarmState;
+  xSemaphoreGive(alarmMutex);
+
+  JsonDocument doc;
+  doc["active"] = current.minuteOfDay >= 0;
+  doc["ringing"] = current.ringing;
+  doc["writeFailed"] = current.writeFailed;
+  doc["daily"] = current.daily;
+  if (current.minuteOfDay >= 0 && current.minuteOfDay < 24 * 60) {
+    char text[6];
+    snprintf(text, sizeof(text), "%02d:%02d",
+             static_cast<int>(current.minuteOfDay / 60),
+             static_cast<int>(current.minuteOfDay % 60));
+    doc["time"] = String(text);
+  }
+  String output;
+  serializeJson(doc, output);
+  request->send(200, "application/json", output);
+}
+
+void updateAlarm() {
+  if (!alarmReady) return;
+  uint32_t now = millis();
+  xSemaphoreTake(alarmMutex, portMAX_DELAY);
+  if (alarmState.ringing && now - alarmState.startedAt >= ALARM_DURATION) alarmState.ringing = false;
+  xSemaphoreGive(alarmMutex);
+
+  static uint32_t lastCheck = 0;
+  if (now - lastCheck < ALARM_CHECK_INTERVAL) return;
+  lastCheck = now;
+  time_t clockTime = time(nullptr);
+  if (clockTime < 1577836800) return;
+  struct tm local;
+  if (!localtime_r(&clockTime, &local)) {
+    Serial.println(F("[ALARM] Cannot obtain local time"));
+    return;
+  }
+  int year = local.tm_year + 1900;
+  if (year < 1 || year > 9999) {
+    Serial.println(F("[ALARM] Local time is outside the supported range"));
+    return;
+  }
+  uint32_t currentDay = static_cast<uint32_t>(year * 512 + local.tm_yday);
+
+  xSemaphoreTake(alarmMutex, portMAX_DELAY);
+  if (alarmScheduleDue(alarmState.minuteOfDay, alarmState.daily, alarmState.lastFiredDay,
+                       local.tm_hour * 60 + local.tm_min, currentDay)) {
+    int32_t nextMinute = alarmState.daily ? alarmState.minuteOfDay : -1;
+    uint32_t nextLastDay = alarmState.daily ? currentDay : 0;
+    uint64_t saved = encodeAlarmSchedule(nextMinute, alarmState.daily, nextLastDay);
+    if (alarmStorage.putULong64("schedule", saved) == sizeof(uint64_t)) {
+      alarmState.minuteOfDay = nextMinute;
+      alarmState.lastFiredDay = nextLastDay;
+      alarmState.ringing = true;
+      alarmState.startedAt = now;
+      alarmState.writeFailed = false;
+    } else {
+      if (!alarmState.writeFailed) Serial.println(F("[ALARM] Cannot save alarm state; retrying"));
+      alarmState.writeFailed = true;
+    }
+  }
+  xSemaphoreGive(alarmMutex);
 }
 
 // Configuration loading reads JSON settings and validates fields, using
@@ -580,6 +699,65 @@ void setupWebServer() {
 
     sendTimerStatus(request);
   });
+  server.on("/api/alarm", HTTP_GET, [](AsyncWebServerRequest *request) {
+    sendAlarmStatus(request);
+  });
+  server.on("/api/alarm", HTTP_POST, [](AsyncWebServerRequest *request) {
+    if (!alarmReady) {
+      request->send(503, "text/plain", "Alarm storage unavailable; check serial output.");
+      return;
+    }
+    if (!request->hasParam("action", true)) {
+      request->send(400, "text/plain", "Missing alarm action");
+      return;
+    }
+    String action = request->getParam("action", true)->value();
+    int32_t minuteOfDay = -1;
+    bool daily = false;
+    if (action == "set") {
+      if (!request->hasParam("time", true)) {
+        request->send(400, "text/plain", "Missing alarm time");
+        return;
+      }
+      String value = request->getParam("time", true)->value();
+      uint8_t hours, minutes;
+      if (value.length() != 5 || value[2] != ':' ||
+          !parseTimerPart(value.substring(0, 2), 23, hours) ||
+          !parseTimerPart(value.substring(3, 5), 59, minutes)) {
+        request->send(400, "text/plain", "Invalid alarm time");
+        return;
+      }
+      minuteOfDay = hours * 60 + minutes;
+      if (request->hasParam("daily", true)) {
+        String repeat = request->getParam("daily", true)->value();
+        if (repeat != "true" && repeat != "false") {
+          request->send(400, "text/plain", "Invalid alarm repeat setting");
+          return;
+        }
+        daily = repeat == "true";
+      }
+    } else if (action != "cancel") {
+      request->send(400, "text/plain", "Invalid alarm action");
+      return;
+    }
+
+    xSemaphoreTake(alarmMutex, portMAX_DELAY);
+    bool saved = alarmStorage.putULong64("schedule", encodeAlarmSchedule(minuteOfDay, daily, 0)) == sizeof(uint64_t);
+    if (saved) {
+      alarmState.minuteOfDay = minuteOfDay;
+      alarmState.daily = daily;
+      alarmState.lastFiredDay = 0;
+      alarmState.ringing = false;
+      alarmState.writeFailed = false;
+    }
+    xSemaphoreGive(alarmMutex);
+    if (!saved) {
+      Serial.println(F("[ALARM] Cannot save alarm"));
+      request->send(500, "text/plain", "Failed to save alarm; check serial output.");
+      return;
+    }
+    sendAlarmStatus(request);
+  });
   // Live display/app settings can be changed without reconnecting Wi-Fi.
   server.on("/api/apply", HTTP_POST, [](AsyncWebServerRequest *request) {
     if (!fsReady || !configReadable) {
@@ -785,6 +963,9 @@ void updateDisplay() {
   static bool clockVisible = false;
   static bool timerDisplayActive = false;
   static bool timerNeedsRedraw = false;
+  static bool alarmDisplayActive = false;
+  static bool lastAlarmInvert = false;
+  static int lastAlarmBrightness = 0;
   static uint32_t lastTimerSeconds = UINT32_MAX;
   static bool lastTimerInvert = false;
 
@@ -810,7 +991,7 @@ void updateDisplay() {
   auto showClock = [&]() {
     char text[sizeof(clockText)];
     time_t now = time(nullptr);
-    if (apMode && (millis() / AP_CLOCK_FLASH_INTERVAL) % 2 != 0) {
+    if (apMode && !alarmDisplayActive && (millis() / AP_CLOCK_FLASH_INTERVAL) % 2 != 0) {
       strlcpy(text, " ", sizeof(text));
     } else if (now < 1577836800) {
       strlcpy(text, "--:--", sizeof(text));
@@ -837,10 +1018,20 @@ void updateDisplay() {
     ipNotificationPending = false;
   }
 
+  bool alarmRinging = false;
+  uint32_t alarmStartedAt = 0;
+  if (alarmReady) {
+    xSemaphoreTake(alarmMutex, portMAX_DELAY);
+    alarmRinging = alarmState.ringing;
+    alarmStartedAt = alarmState.startedAt;
+    xSemaphoreGive(alarmMutex);
+  }
+
   // Advance timer completion and automatically clear an expired timer.
   unsigned long now = millis();
   if (countdownTimer.running && timerRemainingSeconds() == 0) completeTimer(now);
-  if (countdownTimer.completed && now - countdownTimer.completedAt >= 10000UL) {
+  if (countdownTimer.completed && now - countdownTimer.completedAt >= 10000UL &&
+      !(countdownTimer.visible && (alarmRinging || alarmDisplayActive))) {
     countdownTimer = CountdownTimer{};
   }
 
@@ -854,16 +1045,17 @@ void updateDisplay() {
   while (now - lastRound >= interval) {
     lastRound += interval;
     secondRound = !secondRound;
-    if (sensorAvailable) {
+    if (sensorAvailable && (settings.showTemperature || settings.showHumidity)) {
       char text[16];
-      if (settings.showTemperature) {
-        snprintf(text, sizeof(text), "%dC", static_cast<int>(roundf(temperatureC)));
-        enqueue(NotificationKind::Sensor, text, false);
-      }
-      if (settings.showHumidity) {
+      if (settings.showTemperature && settings.showHumidity) {
+        snprintf(text, sizeof(text), "%d\xBA %d%%",
+                 static_cast<int>(roundf(temperatureC)), static_cast<int>(roundf(humidity)));
+      } else if (settings.showTemperature) {
+        snprintf(text, sizeof(text), "%d\xBA", static_cast<int>(roundf(temperatureC)));
+      } else {
         snprintf(text, sizeof(text), "%d%%", static_cast<int>(roundf(humidity)));
-        enqueue(NotificationKind::Sensor, text, false);
       }
+      enqueue(NotificationKind::Sensor, text, false);
     }
     if (!secondRound) {
       if (WiFi.status() == WL_CONNECTED) {
@@ -873,6 +1065,42 @@ void updateDisplay() {
         if (pingFailed) enqueue(NotificationKind::Offline, "", false);
       }
     }
+  }
+
+  if (alarmRinging) {
+    bool invert = ((now - alarmStartedAt) / 500UL) % 2 == 0;
+    if (!alarmDisplayActive) {
+      alarmDisplayActive = true;
+      timerNeedsRedraw = active != nullptr;
+      clockVisible = false;
+      display.displayClear();
+      display.displayShutdown(false);
+      lastAlarmBrightness = settings.brightness;
+      lastAlarmInvert = !invert;
+    }
+    if (lastAlarmBrightness != settings.brightness) {
+      display.displayShutdown(false);
+      lastAlarmBrightness = settings.brightness;
+    }
+    if (invert != lastAlarmInvert) {
+      display.setInvert(invert);
+      clockVisible = false;
+      lastAlarmInvert = invert;
+    }
+    showClock();
+    display.displayAnimate();
+    return;
+  }
+  if (alarmDisplayActive) {
+    alarmDisplayActive = false;
+    if (countdownTimer.completed && countdownTimer.visible) countdownTimer.completedAt = now;
+    timerDisplayActive = false;
+    timerNeedsRedraw = active != nullptr;
+    display.setInvert(false);
+    display.displayShutdown(settings.brightness < 0);
+    display.displayClear();
+    clockVisible = false;
+    frameStarted = now;
   }
 
   // Timer display takes priority over clock and notification output.
@@ -995,6 +1223,7 @@ void setup() {
   fsReady = LittleFS.begin(false);
   if (!fsReady) Serial.println(F("[FS] Mount failed; upload LittleFS without erasing settings"));
   else configReadable = loadSettings();
+  setupAlarm();
 
   Preferences pins;
   if (!pins.begin("pins", true)) Serial.println(F("[PINS] Cannot read saved pins; using defaults"));
@@ -1041,6 +1270,7 @@ void loop() {
   if (restartPending && millis() - restartAt >= 1500) ESP.restart();
   updateNetwork();
   updateSensor();
+  updateAlarm();
   updateDisplay();
   delay(10);
 }

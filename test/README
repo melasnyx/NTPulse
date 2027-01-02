@@ -9,3 +9,7 @@ in the development cycle.
 
 More information about PlatformIO Unit Testing:
 - https://docs.platformio.org/en/latest/advanced/unit-testing/index.html
+
+The alarm schedule's compile-time tests can also be checked without hardware:
+
+  g++ -std=c++11 -Iinclude -fsyntax-only test/test_alarm_schedule.cpp
