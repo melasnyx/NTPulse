@@ -88,11 +88,6 @@ Read LICENSE for details.
       <small>The countdown continues while hidden; the clock and notifications resume on the display.</small>
     </fieldset>
     <fieldset>
-      <legend>Low-power mode</legend>
-      <button id="lowPower" type="button">Enter low-power mode</button>
-      <small>Wi-Fi turns off and the countdown is cancelled. Press the GPIO 0 button to return to normal mode.</small>
-    </fieldset>
-    <fieldset>
       <legend>Wi-Fi settings</legend>
       <label for="ssid">Network name (SSID)</label>
       <input id="ssid" name="ssid" maxlength="32" required autocomplete="off">
@@ -306,19 +301,6 @@ Read LICENSE for details.
         showMessage(`Could not reset Wi-Fi credentials: ${error.message}`, true);
         save.disabled = false;
         resetWifi.disabled = false;
-      }
-    });
-    field("lowPower").addEventListener("click", async () => {
-      if (!window.confirm("Enter low-power mode? Wi-Fi will turn off and any countdown will be cancelled. Press the GPIO 0 button to return.")) return;
-      field("lowPower").disabled = true;
-      try {
-        const response = await fetch("/api/low-power", { method: "POST" });
-        const text = await response.text();
-        if (!response.ok) throw new Error(text);
-        showMessage(text);
-      } catch (error) {
-        showMessage(`Could not enter low-power mode: ${error.message}`, true);
-        field("lowPower").disabled = false;
       }
     });
     field("timerStart").addEventListener("click", () => {
